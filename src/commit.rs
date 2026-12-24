@@ -7,7 +7,6 @@
 use std::path::PathBuf;
 
 use adw::prelude::*;
-use gettextrs::gettext;
 use gtk::glib;
 use sourceview5::prelude::*;
 
@@ -166,8 +165,7 @@ pub async fn ask_message(
     ] {
         settings().bind(key, &view, property).build();
     }
-    let empty = [gettext("No files will be committed")];
-    for file in if files.is_empty() { &empty } else { files } {
+    for file in files {
         list.append(&gtk::Label::builder().label(file).xalign(0.0).build());
     }
     let buffer = view.buffer();

@@ -1473,9 +1473,13 @@ impl DirDiff {
                     continue;
                 };
                 let paths = (diff.tree.path(&iter, source), diff.tree.path(&iter, target));
-                let (Some(from), Some(to)) = paths else {
+                let (Some(from), Some(mut to)) = paths else {
                     continue;
                 };
+                // 大文字と小文字などが異なる名前のファイルと対応している場合に、それを上書きしない
+                if let Some(name) = from.file_name().filter(|_| !from.is_dir()) {
+                    to.set_file_name(name);
+                }
                 if from.is_dir() && to.exists() && !diff.confirm_replace(&to).await {
                     continue;
                 }

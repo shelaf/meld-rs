@@ -144,6 +144,15 @@ mod imp {
                 .child(&entry)
                 .position(gtk::PositionType::Top)
                 .build();
+            // 入力時の insert-text は、Entry ではなく内部の Text に対して発生する
+            entry
+                .delegate()
+                .unwrap()
+                .connect_insert_text(|entry, text, _| {
+                    if !text.chars().all(|c| c.is_ascii_digit()) {
+                        glib::signal::signal_stop_emission_by_name(entry, "insert-text");
+                    }
+                });
             entry.connect_changed(glib::clone!(
                 #[weak]
                 bar,

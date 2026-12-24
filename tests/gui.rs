@@ -807,6 +807,16 @@ fn folder_filters(window: &Rc<Window>, folder: &Path) {
     let saved = settings::settings().strv("folder-status-filters");
     assert!(saved.iter().any(|name| name == "new"), "{saved:?}");
 
+    // 名前の大文字と小文字だけが異なるファイルは、上書きせずに元の名前で複製する
+    toggle("folder-ignore-case");
+    select(&views[0], "Name");
+    wait_idle(&doc);
+    run(&doc, "folder-copy-right");
+    wait("複製", || right.join("Name").exists());
+    assert_eq!(fs::read(right.join("name")).unwrap(), b"old");
+    wait_idle(&doc);
+    toggle("folder-ignore-case");
+
     doc.request_close();
 }
 
@@ -858,6 +868,30 @@ fn version_control(window: &Rc<Window>, folder: &Path) {
     // 状態の選択を次回に引き継ぐ
     let saved = settings::settings().strv("vc-status-filters");
     assert!(saved.iter().any(|name| name == "unknown"), "{saved:?}");
+
+    // ファイルの削除後も、他のフォルダの展開状態を維持する
+    for name in ["a/x", "b/y", "b/z"] {
+        fs::create_dir_all(repo.join(name).parent().unwrap()).unwrap();
+        fs::write(repo.join(name), "").unwrap();
+    }
+    doc.base()
+        .actions
+        .change_action_state("vc-flatten", &false.to_variant());
+    wait_idle(&doc);
+    let folder_row = gtk::TreePath::from_string("0:0").unwrap();
+    select(&view, "z");
+    view.collapse_row(&folder_row);
+    wait_idle(&doc);
+    run(&doc, "vc-delete-locally");
+    wait("削除", || !repo.join("b/z").exists());
+    wait_idle(&doc);
+    assert!(!view.row_expanded(&folder_row));
+    fs::remove_dir_all(repo.join("a")).unwrap();
+    fs::remove_dir_all(repo.join("b")).unwrap();
+    doc.base()
+        .actions
+        .change_action_state("vc-flatten", &true.to_variant());
+    wait_idle(&doc);
 
     // 競合を編集して保存し、タブを閉じるときに解決済みとする
     sh(&repo, "git merge other");

@@ -804,11 +804,14 @@ impl VcView {
         let Some(vc) = self.vc.borrow().clone() else {
             return;
         };
-        for task in vc.tasks(Action::Resolve, &[path.into()]) {
-            self.run_task(&task).await;
+        let tasks = vc.tasks(Action::Resolve, &[path.into()]);
+        for task in &tasks {
+            self.run_task(task).await;
         }
-        if self.tree.store.iter_first().is_some() {
-            self.refresh();
+        if let Some(task) = tasks.first()
+            && self.tree.store.iter_first().is_some()
+        {
+            self.refresh_folder(&task.dir);
         }
     }
 
@@ -940,15 +943,17 @@ impl VcView {
             return;
         };
         let selected = self.selected_files();
-        let names = vc.files_to_commit(&selected).unwrap_or_else(|| {
-            let name = |path: &PathBuf| {
-                path.strip_prefix(&vc.root)
-                    .unwrap_or(path)
-                    .to_string_lossy()
-                    .into_owned()
-            };
-            selected.iter().map(name).collect()
-        });
+        let names = match vc.files_to_commit(&selected) {
+            Some(names) if names.is_empty() => vec![gettext("No files will be committed")],
+            Some(names) => names,
+            // 対象を選択していない場合に何がコミットされるかは、バージョン管理により異なる
+            None => {
+                let parent = common_parent(&selected);
+                let name = |path: &PathBuf| path.strip_prefix(&parent).unwrap_or(path).to_owned();
+                let names = selected.iter().map(name);
+                names.map(|path| path.to_string_lossy().into()).collect()
+            }
+        };
         if let Some(message) = commit::ask_message(&self.root, &names, vc.commit_message()).await {
             self.run_action(Action::Commit(&message));
         }
@@ -984,7 +989,9 @@ impl VcView {
     }
 
     async fn delete(self: Rc<Self>) {
-        for path in self.selected_files().into_iter().rev() {
+        let files = self.selected_files();
+        let parent = common_parent(&files);
+        for path in files.into_iter().rev() {
             match files::trash_or_confirm(path.clone(), &self.root).await {
                 Ok(true) => {}
                 Ok(false) => break,
@@ -996,12 +1003,42 @@ impl VcView {
                 }
             }
         }
-        self.refresh();
+        self.refresh_folder(&parent);
     }
+}
+
+/// すべてのパスを含むフォルダ。1つの場合は、その親フォルダ
+fn common_parent(paths: &[PathBuf]) -> PathBuf {
+    let parents: Vec<&Path> = paths.iter().filter_map(|path| path.parent()).collect();
+    let mut common = parents.first().copied().unwrap_or(Path::new(""));
+    while !parents.iter().all(|parent| parent.starts_with(common)) {
+        common = common.parent().unwrap_or(Path::new(""));
+    }
+    common.into()
 }
 
 /// 端末のように、等幅フォントで揃えて表示する幅を返す
 pub fn text_width(widget: &impl IsA<gtk::Widget>, columns: i32) -> i32 {
     let metrics = widget.pango_context().metrics(None, None);
     columns * metrics.approximate_char_width() / pango::SCALE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // 1つの場合は親フォルダ、フォルダとその内容の場合は、フォルダの親を返す
+    #[test]
+    fn common_parents() {
+        for (paths, expected) in [
+            (&["/r"][..], "/"),
+            (&["/r/a/x", "/r/a/y"], "/r/a"),
+            (&["/r/foo", "/r/foobar"], "/r"),
+            (&["/r/a", "/r/a/x"], "/r"),
+            (&[], ""),
+        ] {
+            let paths: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+            assert_eq!(common_parent(&paths), Path::new(expected), "{paths:?}");
+        }
+    }
 }

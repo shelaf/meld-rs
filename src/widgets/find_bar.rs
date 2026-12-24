@@ -46,7 +46,6 @@ impl FindBar {
         }
         let contexts = views.iter().map(|view| {
             let context = gsv::SearchContext::new(&view.meld_buffer(), Some(&settings));
-            context.set_highlight(false);
             (view.clone(), context)
         });
         let bar = Rc::new(Self {
@@ -134,7 +133,7 @@ impl FindBar {
                 glib::Propagation::Stop
             }
         ));
-        bar.find_entry.add_controller(keys);
+        bar.root.add_controller(keys);
         bar
     }
 
@@ -152,9 +151,6 @@ impl FindBar {
         }
         self.root.set_visible(false);
         self.wrap_box.set_visible(false);
-        for (_, context) in &self.contexts {
-            context.set_highlight(false);
-        }
         if let Some((view, _)) = self.active() {
             view.grab_focus();
         }
@@ -189,9 +185,6 @@ impl FindBar {
         if !text.is_empty() && self.find_entry.text() != text {
             self.prefilling.set(true);
             self.find_entry.set_text(&text);
-        }
-        for (_, context) in &self.contexts {
-            context.set_highlight(true);
         }
         self.root.set_visible(true);
         self.find_entry.grab_focus();

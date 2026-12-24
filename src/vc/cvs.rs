@@ -7,11 +7,20 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+use gtk::glib;
 
 use super::{Action, Backend, Cache, Task, Vc, run_silently};
 use crate::tree::FileState;
 
 pub struct Cvs;
+
+/// CVSNT がある場合は、互換性のある cvs の代わりに使用する
+static COMMAND: LazyLock<&str> = LazyLock::new(|| match glib::find_program_in_path("cvsnt") {
+    Some(_) => "cvsnt",
+    None => "cvs",
+});
 
 /// cvs status の出力と同じく、各フォルダの直下のファイルを、サブフォルダの内容より先に返す
 fn list_files(path: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
@@ -54,7 +63,7 @@ impl Backend for Cvs {
     }
 
     fn command(&self) -> &'static str {
-        "cvs"
+        *COMMAND
     }
 
     fn folder(&self) -> &'static str {
@@ -68,7 +77,7 @@ impl Backend for Cvs {
 
     fn is_valid(&self, location: &Path) -> bool {
         // cvs ls は 1.12 以降にしか存在しない
-        run_silently(&["cvs", "-Q", "status", "-l"], location).unwrap_or(false)
+        run_silently(&[*COMMAND, "-Q", "status", "-l"], location).unwrap_or(false)
     }
 
     fn read_states(&self, vc: &Vc, path: &Path, cache: &mut Cache) -> io::Result<()> {
@@ -78,7 +87,7 @@ impl Backend for Cvs {
             return Ok(());
         }
         let relative: Vec<&Path> = files.iter().map(|file| vc.relative_to_root(file)).collect();
-        let output = vc.run(&["cvs", "-Q", "status"], &relative)?;
+        let output = vc.run(&[*COMMAND, "-Q", "status"], &relative)?;
         let output = String::from_utf8_lossy(&output);
         // 出力にはフォルダ名が含まれないため、指定した順序で対応付ける
         let statuses = output.lines().filter_map(parse_status);
@@ -98,8 +107,8 @@ impl Backend for Cvs {
     fn tasks(&self, vc: &Vc, action: Action, files: &[PathBuf]) -> Vec<Task> {
         let mut parents = Vec::new();
         let (args, files): (&[&str], _) = match action {
-            Action::Commit(message) => (&["cvs", "commit", "-m", message], files),
-            Action::Update => (&["cvs", "update"], &[][..]),
+            Action::Commit(message) => (&[*COMMAND, "commit", "-m", message], files),
+            Action::Update => (&[*COMMAND, "update"], &[][..]),
             Action::Add => {
                 // 親フォルダが追加されていない場合は、先に追加する必要がある
                 for file in files {
@@ -110,17 +119,17 @@ impl Backend for Cvs {
                         .collect();
                     parents.extend(folders.into_iter().rev());
                 }
-                (&["cvs", "add"], parents.as_slice())
+                (&[*COMMAND, "add"], parents.as_slice())
             }
-            Action::Remove => (&["cvs", "remove", "-f"], files),
-            Action::Revert => (&["cvs", "update", "-C"], files),
+            Action::Remove => (&[*COMMAND, "remove", "-f"], files),
+            Action::Revert => (&[*COMMAND, "update", "-C"], files),
             Action::Push | Action::Resolve | Action::Unstage => return Vec::new(),
         };
         vec![Task::new(args, files, &vc.root)]
     }
 
     fn show_args(&self, vc: &Vc, path: &Path) -> Vec<OsString> {
-        let mut args: Vec<OsString> = ["cvs", "-q", "update", "-p"].map(OsString::from).into();
+        let mut args: Vec<OsString> = [*COMMAND, "-q", "update", "-p"].map(OsString::from).into();
         args.push(vc.relative_to_root(path).into());
         args
     }

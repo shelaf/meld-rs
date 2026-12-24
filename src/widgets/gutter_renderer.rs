@@ -6,7 +6,7 @@
 use std::cell::{Cell, OnceCell};
 
 use gtk::subclass::prelude::*;
-use gtk::{glib, graphene, pango};
+use gtk::{gdk, glib, graphene, pango};
 use sourceview5 as gsv;
 use sourceview5::prelude::*;
 use sourceview5::subclass::prelude::*;
@@ -123,18 +123,30 @@ mod imp {
             let layout = self.layout(&(line + 1).to_string());
             let (text_width, text_height) = layout.pixel_size();
             let (y, height) = lines.line_yrange(line, gsv::GutterRendererAlignmentMode::First);
+            let color = lines
+                .is_cursor(line)
+                .then(|| self.cursor_line_color())
+                .flatten()
+                .unwrap_or_else(|| self.obj().color());
             let position = graphene::Point::new(
                 width - (text_width + XPAD) as f32,
                 y as f32 + (height - text_height) as f32 / 2.0,
             );
             snapshot.save();
             snapshot.translate(&position);
-            snapshot.append_layout(&layout, &self.obj().color());
+            snapshot.append_layout(&layout, &color);
             snapshot.restore();
         }
     }
 
     impl LineRenderer {
+        /// 配色で定義されている場合の、カーソルがある行の番号の色
+        fn cursor_line_color(&self) -> Option<gdk::RGBA> {
+            let scheme = self.obj().buffer()?.style_scheme()?;
+            let color = scheme.style("current-line-number")?.foreground()?;
+            gdk::RGBA::parse(color.as_str()).ok()
+        }
+
         fn chunk_at(&self, line: usize) -> Option<(crate::matchers::myers::DiffChunk, bool)> {
             let chunks = self.chunks.get()?;
             let index = chunks.at_line(line)?;
@@ -156,6 +168,8 @@ glib::wrapper! {
 impl LineRenderer {
     pub fn new(chunks: PaneChunks) -> Self {
         let renderer: Self = glib::Object::new();
+        // 折り返した行では、最初の段に番号を表示する
+        renderer.set_alignment_mode(gsv::GutterRendererAlignmentMode::First);
         let _ = renderer.imp().chunks.set(chunks);
         renderer
     }

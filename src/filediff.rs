@@ -323,6 +323,12 @@ impl Doc for FileDiff {
         self.recompute_label();
     }
 
+    fn on_selected(&self) {
+        if let Some(pane) = self.focus.get() {
+            self.views[pane].grab_focus();
+        }
+    }
+
     fn stop(&self) {
         // 読み込みを中断すると、途中までの内容が残る
         if !self.is_loading() {
@@ -429,9 +435,6 @@ impl FileDiff {
             force_highlight: Cell::default(),
             force_load: Cell::default(),
         });
-        if auto_merge {
-            diff.comparison.differ.borrow_mut().auto_merge = true;
-        }
         diff.setup_actions();
         diff.setup_overview(&builder);
         diff.setup_panes();
