@@ -63,6 +63,7 @@ mod imp {
                 .map(|encoding| encoding.charset())
                 .collect();
             let popover = list_selector(
+                &gettext("Search text encoding…"),
                 &names,
                 glib::clone!(
                     #[weak]
@@ -101,6 +102,7 @@ mod imp {
                 .collect();
             let keys = languages.clone();
             let popover = list_selector(
+                &gettext("Search highlight mode…"),
                 &names,
                 glib::clone!(
                     #[weak]

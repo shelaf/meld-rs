@@ -9,11 +9,14 @@ use gtk::{glib, prelude::*};
 ///
 /// current は表示時に選択しておく項目の番号を、on_select は選択された項目の番号を扱う。
 pub fn list_selector(
+    placeholder: &str,
     items: &[String],
     current: impl Fn() -> Option<usize> + 'static,
     on_select: impl Fn(usize) + 'static,
 ) -> gtk::Popover {
-    let entry = gtk::SearchEntry::new();
+    let entry = gtk::SearchEntry::builder()
+        .placeholder_text(placeholder)
+        .build();
     let list = gtk::ListBox::new();
     list.set_activate_on_single_click(true);
     for item in items {

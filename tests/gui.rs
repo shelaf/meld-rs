@@ -252,6 +252,15 @@ fn file_comparison(window: &Rc<Window>, folder: &Path) {
         ("a\nb\nc\nd\ne".into(), "a\nB\nc\nd".into())
     );
 
+    // 文字コードと言語の選択欄には、検索欄の案内文を表示する
+    let hints: Vec<_> = descendants::<gtk::SearchEntry>(&doc.root())
+        .iter()
+        .filter_map(|entry| entry.placeholder_text())
+        .collect();
+    for hint in ["Search text encoding…", "Search highlight mode…"] {
+        assert!(hints.iter().any(|text| text == hint), "{hint}");
+    }
+
     let editors = [0, 1].map(|pane| editor(&doc.root(), pane).unwrap());
     editors[0].grab_focus();
     wait_idle(&doc);
