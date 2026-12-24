@@ -9,16 +9,16 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::fs;
 use std::io;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use fancy_regex::Regex;
 use gettextrs::gettext;
 use gtk::{gdk, gio, glib, prelude::*};
 
 use crate::archive;
-use crate::compare::{Comparison, Listing, Options, compare, copy_file, copy_tree};
+use crate::compare::{Comparison, Entry, Options, ScanOptions, copy_file, copy_tree, scan_folder};
 use crate::config::RESOURCE_BASE;
 use crate::dialogs;
 use crate::doc::{self, Base, DiffOptions, Doc, Event, Visibility};
@@ -125,6 +125,49 @@ fn format_mode(mode: u32) -> String {
             }
         })
         .collect()
+}
+
+/// 比較結果を行に反映し、内容が異なるかどうかを返す
+fn fill_row(row: &mut Row, entry: &Entry, is_root: bool, marked_pane: Option<usize>) -> bool {
+    let is_all = entry.files.iter().all(Option::is_some);
+    let state = match entry.comparison {
+        Comparison::Same if is_all => FileState::Normal,
+        Comparison::SameFiltered if is_all => FileState::NoChange,
+        Comparison::Same | Comparison::SameFiltered => FileState::New,
+        Comparison::Error => FileState::Error,
+        Comparison::Different => FileState::Modified,
+    };
+    let any_dir = entry.files.iter().flatten().any(|file| file.is_dir);
+    for (pane, (item, file)) in row.items.iter_mut().zip(&entry.files).enumerate() {
+        let path = &entry.paths[pane];
+        item.path = Some(path.clone());
+        let Some(file) = file else {
+            item.set_path_state(FileState::NonExist, any_dir, None);
+            (item.size, item.mtime, item.mode) = (None, None, None);
+            continue;
+        };
+        let text = match &file.link {
+            Some(target) => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                Some(format!("{name} ⟶ {}", target.to_string_lossy()))
+            }
+            None if is_root => {
+                archive::location_in_archive(&gio::File::for_path(path)).map(|(name, _)| name)
+            }
+            None => None,
+        };
+        let text = text.map(|text| glib::markup_escape_text(&text).into());
+        item.set_path_state(state, file.is_dir, text);
+        if marked_pane == Some(pane) {
+            item.icon = Some("checkbox-checked-symbolic");
+        } else if file.link.is_some() {
+            item.icon = Some("symbolic-link-symbolic");
+        }
+        item.size = Some(file.size);
+        item.mtime = Some(file.mtime);
+        item.mode = Some(file.mode);
+    }
+    !matches!(state, FileState::Normal | FileState::NoChange)
 }
 
 fn info_columns(pane: usize) -> Vec<(&'static str, gtk::TreeViewColumn)> {
@@ -807,48 +850,88 @@ impl DirDiff {
             ..ScanErrors::default()
         };
         let mut changed: Vec<gtk::TreeIter> = Vec::new();
+        let options = Arc::new(self.scan_options());
         // 前の走査により、対象の行が削除されていることがある
-        let mut todo: Vec<gtk::TreeIter> = self.iter_of(&reference).into_iter().collect();
+        let mut todo: Vec<_> = self
+            .iter_of(&reference)
+            .map(|iter| {
+                let roots: Vec<PathBuf> = self.tree.paths(&iter).into_iter().flatten().collect();
+                (iter, roots, None)
+            })
+            .into_iter()
+            .collect();
         let base = todo
             .first()
-            .and_then(|iter| self.tree.path(iter, 0))
+            .and_then(|(_, roots, _)| roots.first().cloned())
             .unwrap_or_default();
         let mut links = HashSet::new();
-        while let Some(iter) = todo.pop() {
-            let roots: Vec<PathBuf> = self.tree.paths(&iter).into_iter().flatten().collect();
-            if !roots.iter().any(|root| root.is_dir()) {
+        let mut last_draw = Instant::now();
+        while let Some((iter, roots, content)) = todo.pop() {
+            // フォルダごとに描画すると、描画の時間が走査の時間を大きく上回る
+            if last_draw.elapsed() > Duration::from_millis(50) {
+                let folder = roots[0]
+                    .strip_prefix(&base)
+                    .unwrap_or(&roots[0])
+                    .to_string_lossy();
+                self.base
+                    .set_progress(gettext("Scanning {folder}").replace("{folder}", &folder));
+                doc::yield_now().await;
+                last_draw = Instant::now();
+            }
+
+            let scan = || scan_folder(roots.clone(), links.clone(), options.clone());
+            let mut folder = content.unwrap_or_else(scan).await.unwrap();
+            // 先読みの時点では、他のフォルダに同じリンクがあるかどうかが不明である
+            if folder.links.iter().any(|link| links.contains(link)) {
+                folder = scan().await.unwrap();
+            }
+            links.extend(folder.links);
+            if folder.present == 0 {
                 continue;
             }
-            let folder = roots[0]
-                .strip_prefix(&base)
-                .unwrap_or(&roots[0])
-                .to_string_lossy();
-            self.base
-                .set_progress(gettext("Scanning {folder}").replace("{folder}", &folder));
-            doc::yield_now().await;
+            let mut listed_files = Vec::new();
+            for entries in folder.files {
+                listed_files.extend(entries.await.unwrap());
+            }
 
-            let (dirs, listed_files, mut different) =
-                self.list_folders(&iter, &roots, &mut links, &mut errors);
-            let dirs = self.filter_rows(&roots, dirs);
-            let listed_files = self.filter_rows(&roots, listed_files);
-            let is_empty = dirs.is_empty() && listed_files.is_empty();
-            let mut children = Vec::new();
-            for (names, is_dir) in dirs
-                .into_iter()
-                .map(|names| (names, true))
-                .chain(listed_files.into_iter().map(|names| (names, false)))
-            {
-                let paths = roots.iter().zip(names).map(|(root, name)| root.join(name));
-                let child = self.tree.append(Some(&iter), paths);
-                different |= self.update_row(&child);
-                if is_dir {
-                    children.push(child);
+            for (pane, message) in &folder.errors {
+                self.tree.append_error(&iter, *pane, message);
+            }
+            for (pane, hidden, shown) in &folder.shadowed {
+                let path = |name: &String| roots[*pane].join(name).to_string_lossy().into_owned();
+                let message = gettext("“{first_file}” hidden by “{second_file}”")
+                    .replace("{first_file}", &path(hidden))
+                    .replace("{second_file}", &path(shown));
+                errors.shadowed.push((*pane, message));
+            }
+            for name in &folder.whitespace {
+                for (paths, root) in errors.whitespace.iter_mut().zip(&roots) {
+                    paths.push(root.join(name).to_string_lossy().into_owned());
                 }
             }
+            errors.invalid.extend(folder.invalid);
+
+            let mut different = folder.different;
+            let is_empty = folder.dirs.is_empty() && listed_files.is_empty();
+            // 末尾への追加は既存の行数に比例する時間を要するため、逆順に先頭へ挿入する
+            let position = folder.errors.len() as u32;
+            let mut insert = |entry: &Entry| {
+                let mut row = Row {
+                    items: vec![Item::default(); self.panes],
+                    ..Row::default()
+                };
+                different |= fill_row(&mut row, entry, false, None);
+                self.tree.insert(&iter, position, row)
+            };
+            for entry in listed_files.iter().rev() {
+                insert(entry);
+            }
             // 表示順に処理するため、逆順に積む
-            todo.extend(children.into_iter().rev());
+            for (entry, content) in folder.dirs.into_iter().rev() {
+                todo.push((insert(&entry), entry.paths, content));
+            }
             if is_empty {
-                self.finish_empty(&iter, &roots, &mut changed);
+                self.finish_empty(&iter, folder.present == self.panes, &mut changed);
             }
             // 空のフォルダは削除されている場合があるため、子の有無で確認する
             if different && self.tree.store.iter_has_child(&iter) {
@@ -876,19 +959,14 @@ impl DirDiff {
     }
 
     /// 表示する内容のないフォルダを、設定に応じて取り除く
-    fn finish_empty(
-        &self,
-        iter: &gtk::TreeIter,
-        roots: &[PathBuf],
-        changed: &mut Vec<gtk::TreeIter>,
-    ) {
+    fn finish_empty(&self, iter: &gtk::TreeIter, is_all: bool, changed: &mut Vec<gtk::TreeIter>) {
         let message = gettext("empty folder");
         let store = &self.tree.store;
         if store.iter_has_child(iter) {
             // 読み取りのエラーが表示されている
             return;
         }
-        if self.base.action_state("folder-status-same") || !roots.iter().all(|root| root.is_dir()) {
+        if self.base.action_state("folder-status-same") || !is_all {
             self.tree.append_empty(iter, &message);
             return;
         }
@@ -904,149 +982,32 @@ impl DirDiff {
         }
     }
 
-    /// 各ペインのフォルダの内容を、名前で対応付ける
-    #[allow(clippy::type_complexity)]
-    fn list_folders(
-        &self,
-        iter: &gtk::TreeIter,
-        roots: &[PathBuf],
-        links: &mut HashSet<(u64, u64)>,
-        errors: &mut ScanErrors,
-    ) -> (Vec<Vec<String>>, Vec<Vec<String>>, bool) {
-        let listing = || {
-            Listing::new(
-                self.panes,
-                self.base.action_state("folder-ignore-case"),
-                self.base.action_state("folder-normalize-encoding"),
-            )
-        };
-        let (mut dirs, mut listed_files) = (listing(), listing());
-        let filters = self.name_filters.borrow();
-        let ignore_symlinks = settings().boolean("folder-ignore-symlinks");
-        let mut different = false;
-        for (pane, root) in roots.iter().enumerate().filter(|(_, root)| root.is_dir()) {
-            let entries =
-                fs::read_dir(root).and_then(|entries| entries.collect::<io::Result<Vec<_>>>());
-            let entries = match entries {
-                Ok(entries) => entries,
-                Err(e) => {
-                    self.tree.append_error(iter, pane, &e.to_string());
-                    different = true;
-                    continue;
-                }
-            };
-            for entry in entries {
-                let name = match entry.file_name().into_string() {
-                    Ok(name) => name,
-                    Err(name) => {
-                        let path = root.join(name).to_string_lossy().into_owned();
-                        errors.invalid.push((pane, path));
-                        continue;
-                    }
-                };
-                if filters
-                    .iter()
-                    .any(|filter| filter.active && filter.is_match(&name))
-                {
-                    continue;
-                }
-                let path = entry.path();
-                let metadata = match path.symlink_metadata() {
-                    Ok(metadata) if !metadata.is_symlink() => metadata,
-                    Ok(_) if ignore_symlinks => continue,
-                    Ok(link) => {
-                        // 循環するリンクをたどり続けないようにする
-                        if !links.insert((link.dev(), link.ino())) {
-                            continue;
-                        }
-                        match path.metadata() {
-                            Ok(metadata) => metadata,
-                            Err(e) => {
-                                let message = match e.kind() {
-                                    io::ErrorKind::NotFound => format!("{name}: Dangling symlink"),
-                                    _ => format!("{name}: {e}"),
-                                };
-                                self.tree.append_error(iter, pane, &message);
-                                different = true;
-                                continue;
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        self.tree.append_error(iter, pane, &format!("{name}: {e}"));
-                        continue;
-                    }
-                };
-                if metadata.is_dir() {
-                    dirs.add(pane, name);
-                } else if metadata.is_file() {
-                    listed_files.add(pane, name);
-                }
-            }
-        }
-        for listing in [&dirs, &listed_files] {
-            for (pane, hidden, shown) in &listing.shadowed {
-                let path = |name: &String| roots[*pane].join(name).to_string_lossy().into_owned();
-                let message = gettext("“{first_file}” hidden by “{second_file}”")
-                    .replace("{first_file}", &path(hidden))
-                    .replace("{second_file}", &path(shown));
-                errors.shadowed.push((*pane, message));
-            }
-            for name in &listing.whitespace {
-                for (paths, root) in errors.whitespace.iter_mut().zip(roots) {
-                    paths.push(root.join(name).to_string_lossy().into_owned());
-                }
-            }
-        }
-        (dirs.rows(), listed_files.rows(), different)
-    }
-
-    fn compare(&self, paths: &[PathBuf]) -> Comparison {
+    fn scan_options(&self) -> ScanOptions {
         let settings = settings();
-        let options = Options {
-            shallow: settings.boolean("folder-shallow-comparison"),
-            time_resolution_ns: settings.int("folder-time-resolution").into(),
-            apply_text_filters: settings.boolean("folder-filter-text"),
-            ignore_blank_lines: settings.boolean("ignore-blank-lines"),
-        };
-        let filters = self.text_filters.borrow();
-        let regexes: Vec<Regex> = filters
-            .iter()
-            .filter(|f| f.active)
-            .filter_map(|f| f.filter.clone())
-            .collect();
-        compare(paths, &regexes, options)
-    }
-
-    fn filter_rows(&self, roots: &[PathBuf], rows: Vec<Vec<String>>) -> Vec<Vec<String>> {
-        let shown = STATUS_FILTERS.map(|(name, _)| self.base.action_state(name));
-        let [same, new, modified] = shown;
-        rows.into_iter()
-            .filter(|names| {
-                let mut present: Vec<PathBuf> = roots
-                    .iter()
-                    .zip(names)
-                    .map(|(root, name)| root.join(name))
-                    .collect();
-                present.retain(|path| path.exists());
-                // フォルダは、内容が空の場合にのみ走査の後で取り除く
-                if present.iter().all(|path| path.is_dir()) || shown == [true; 3] {
-                    return true;
-                }
-                if present.len() == 1 {
-                    return new;
-                }
-                let is_same = matches!(
-                    self.compare(&present),
-                    Comparison::Same | Comparison::SameFiltered
-                );
-                if present.len() == roots.len() {
-                    return if is_same { same } else { modified };
-                }
-                // 3つのうち2つだけにあり、内容も異なる場合は、追加と変更の両方とみなす
-                new || (modified && !is_same)
-            })
-            .collect()
+        let [show_same, show_new, show_modified] =
+            STATUS_FILTERS.map(|(name, _)| self.base.action_state(name));
+        ScanOptions {
+            compare: Options {
+                shallow: settings.boolean("folder-shallow-comparison"),
+                time_resolution_ns: settings.int("folder-time-resolution").into(),
+                apply_text_filters: settings.boolean("folder-filter-text"),
+                ignore_blank_lines: settings.boolean("ignore-blank-lines"),
+            },
+            text_filters: self
+                .text_filters
+                .borrow()
+                .iter()
+                .filter(|f| f.active)
+                .filter_map(|f| f.filter.clone())
+                .collect(),
+            name_filters: self.name_filters.borrow().clone(),
+            ignore_symlinks: settings.boolean("folder-ignore-symlinks"),
+            ignore_case: self.base.action_state("folder-ignore-case"),
+            normalize_encoding: self.base.action_state("folder-normalize-encoding"),
+            show_same,
+            show_new,
+            show_modified,
+        }
     }
 
     fn show_scan_result(&self, errors: &ScanErrors, is_identical: bool) {
@@ -1171,64 +1132,17 @@ impl DirDiff {
         if paths.len() != self.panes {
             return false;
         }
-        let metadata: Vec<_> = paths.iter().map(|path| path.metadata().ok()).collect();
-        let present: Vec<PathBuf> = paths
-            .iter()
-            .zip(&metadata)
-            .filter(|(_, metadata)| metadata.is_some())
-            .map(|(path, _)| path.clone())
-            .collect();
-        let is_all = present.len() == paths.len();
-        let state = match self.compare(&present) {
-            Comparison::Same if is_all => FileState::Normal,
-            Comparison::SameFiltered if is_all => FileState::NoChange,
-            Comparison::Same | Comparison::SameFiltered => FileState::New,
-            Comparison::Error => FileState::Error,
-            Comparison::Different => FileState::Modified,
-        };
-        let is_dir =
-            |metadata: &Option<fs::Metadata>| metadata.as_ref().is_some_and(|m| m.is_dir());
-        let any_dir = metadata.iter().any(is_dir);
+        let entry = Entry::new(paths, &self.scan_options());
         let is_root = self.tree.store.iter_depth(iter) == 0;
         let marked_pane =
             self.mark.borrow().as_ref().and_then(|mark| {
                 (mark.row.path()? == self.tree.store.path(iter)).then_some(mark.pane)
             });
+        let mut different = false;
         self.tree.update(iter, |row| {
-            for (pane, (item, metadata)) in row.items.iter_mut().zip(&metadata).enumerate() {
-                let Some(metadata) = metadata else {
-                    item.set_path_state(FileState::NonExist, any_dir, None);
-                    (item.size, item.mtime, item.mode) = (None, None, None);
-                    continue;
-                };
-                let link = fs::read_link(&paths[pane]).ok();
-                let text = match &link {
-                    Some(target) => {
-                        let name = paths[pane]
-                            .file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy();
-                        Some(format!("{name} ⟶ {}", target.to_string_lossy()))
-                    }
-                    None if is_root => {
-                        archive::location_in_archive(&gio::File::for_path(&paths[pane]))
-                            .map(|(name, _)| name)
-                    }
-                    None => None,
-                };
-                let text = text.map(|text| glib::markup_escape_text(&text).into());
-                item.set_path_state(state, metadata.is_dir(), text);
-                if marked_pane == Some(pane) {
-                    item.icon = Some("checkbox-checked-symbolic");
-                } else if link.is_some() {
-                    item.icon = Some("symbolic-link-symbolic");
-                }
-                item.size = Some(metadata.len());
-                item.mtime = Some(metadata.mtime());
-                item.mode = Some(metadata.mode());
-            }
+            different = fill_row(row, &entry, is_root, marked_pane);
         });
-        !matches!(state, FileState::Normal | FileState::NoChange)
+        different
     }
 
     fn find_row(&self, pane: usize, path: &Path) -> Option<gtk::TreeIter> {

@@ -184,8 +184,9 @@ impl Tree {
                 ..Item::default()
             })
             .collect();
-        self.append_row(
+        self.insert_row(
             parent,
+            None,
             Row {
                 items,
                 ..Row::default()
@@ -193,10 +194,20 @@ impl Tree {
         )
     }
 
-    fn append_row(&self, parent: Option<&gtk::TreeIter>, row: Row) -> gtk::TreeIter {
+    pub fn insert(&self, parent: &gtk::TreeIter, position: u32, row: Row) -> gtk::TreeIter {
+        self.insert_row(Some(parent), Some(position), row)
+    }
+
+    fn insert_row(
+        &self,
+        parent: Option<&gtk::TreeIter>,
+        position: Option<u32>,
+        row: Row,
+    ) -> gtk::TreeIter {
         let value = glib::BoxedAnyObject::new(Rc::new(row));
         // 値のない行が表示されないように、追加と同時に設定する
-        self.store.insert_with_values(parent, None, &[(0, &value)])
+        self.store
+            .insert_with_values(parent, position, &[(0, &value)])
     }
 
     pub fn append_empty(&self, parent: &gtk::TreeIter, text: &str) {
@@ -206,8 +217,9 @@ impl Tree {
             text,
             ..Item::default()
         };
-        self.append_row(
+        self.insert_row(
             Some(parent),
+            None,
             Row {
                 items: vec![item; self.panes],
                 ..Row::default()
@@ -224,8 +236,9 @@ impl Tree {
             self.panes
         ];
         items[pane].text = glib::markup_escape_text(message).into();
-        self.append_row(
+        self.insert_row(
             Some(parent),
+            None,
             Row {
                 items,
                 ..Row::default()

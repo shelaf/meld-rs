@@ -6,16 +6,19 @@
 // Meld の meld/dirdiff.py と meld/misc.py のファイル処理を Rust へ移植したもの
 
 use std::borrow::Cow;
-use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, symlink};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::thread;
 
 use fancy_regex::Regex;
+use futures_channel::oneshot;
 use gtk::{gio, glib, prelude::*};
 
+use crate::filters::FilterEntry;
 use crate::misc::{all_same, filter_ranges, remove_ranges};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,9 +72,8 @@ struct CacheKey {
     ignore_blank_lines: bool,
 }
 
-thread_local! {
-    static CACHE: RefCell<HashMap<CacheKey, (Vec<Stat>, Comparison)>> = RefCell::default();
-}
+static CACHE: LazyLock<Mutex<HashMap<CacheKey, (Vec<Stat>, Comparison)>>> =
+    LazyLock::new(Mutex::default);
 
 pub fn compare(paths: &[PathBuf], filters: &[Regex], options: Options) -> Comparison {
     if all_same(paths) {
@@ -122,12 +124,12 @@ pub fn compare(paths: &[PathBuf], filters: &[Regex], options: Options) -> Compar
         need_contents,
         ignore_blank_lines: options.ignore_blank_lines,
     };
-    let cached = CACHE.with_borrow(|cache| {
-        cache
-            .get(&key)
-            .filter(|(cached, _)| *cached == stats)
-            .map(|(_, result)| *result)
-    });
+    let cached = CACHE
+        .lock()
+        .unwrap()
+        .get(&key)
+        .filter(|(cached, _)| *cached == stats)
+        .map(|(_, result)| *result);
     if let Some(result) = cached {
         return result;
     }
@@ -136,7 +138,7 @@ pub fn compare(paths: &[PathBuf], filters: &[Regex], options: Options) -> Compar
     let Ok(result) = result else {
         return Comparison::Error;
     };
-    CACHE.with_borrow_mut(|cache| cache.insert(key, (stats, result)));
+    CACHE.lock().unwrap().insert(key, (stats, result));
     result
 }
 
@@ -289,6 +291,242 @@ impl Listing {
     }
 }
 
+#[derive(Clone, Default)]
+pub struct ScanOptions {
+    pub compare: Options,
+    pub text_filters: Vec<Regex>,
+    pub name_filters: Vec<FilterEntry>,
+    pub ignore_symlinks: bool,
+    pub ignore_case: bool,
+    pub normalize_encoding: bool,
+    pub show_same: bool,
+    pub show_new: bool,
+    pub show_modified: bool,
+}
+
+pub struct FileInfo {
+    pub is_dir: bool,
+    pub size: u64,
+    pub mtime: i64,
+    pub mode: u32,
+    pub link: Option<PathBuf>,
+}
+
+/// 各ペインの対応するファイルを比較した結果
+pub struct Entry {
+    pub paths: Vec<PathBuf>,
+    /// 存在しない場合は None
+    pub files: Vec<Option<FileInfo>>,
+    /// 存在するファイルだけを比較した結果
+    pub comparison: Comparison,
+}
+
+impl Entry {
+    pub fn new(paths: Vec<PathBuf>, options: &ScanOptions) -> Self {
+        let files: Vec<_> = paths
+            .iter()
+            .map(|path| {
+                let metadata = path.metadata().ok()?;
+                Some(FileInfo {
+                    is_dir: metadata.is_dir(),
+                    size: metadata.len(),
+                    mtime: metadata.mtime(),
+                    mode: metadata.mode(),
+                    link: fs::read_link(path).ok(),
+                })
+            })
+            .collect();
+        let present: Vec<PathBuf> = paths
+            .iter()
+            .zip(&files)
+            .filter(|(_, file)| file.is_some())
+            .map(|(path, _)| path.clone())
+            .collect();
+        let comparison = compare(&present, &options.text_filters, options.compare);
+        Self {
+            paths,
+            files,
+            comparison,
+        }
+    }
+
+    fn is_shown(&self, options: &ScanOptions) -> bool {
+        let present = self.files.iter().flatten().count();
+        // フォルダは、内容が空の場合にのみ走査の後で取り除く
+        if self.files.iter().flatten().all(|file| file.is_dir) {
+            return true;
+        }
+        if present == 1 {
+            return options.show_new;
+        }
+        let is_same = matches!(self.comparison, Comparison::Same | Comparison::SameFiltered);
+        if present == self.files.len() {
+            return if is_same {
+                options.show_same
+            } else {
+                options.show_modified
+            };
+        }
+        // 3つのうち2つだけにあり、内容も異なる場合は、追加と変更の両方とみなす
+        options.show_new || (options.show_modified && !is_same)
+    }
+}
+
+pub type LinkId = (u64, u64);
+
+/// 各ペインのフォルダの内容を、名前で対応付けたもの
+#[derive(Default)]
+pub struct Folder {
+    /// フォルダが存在するペインの数
+    pub present: usize,
+    pub different: bool,
+    /// 読み取りのエラーが発生したペインとその内容
+    pub errors: Vec<(usize, String)>,
+    /// 名前を文字列に変換できないファイル
+    pub invalid: Vec<(usize, String)>,
+    pub shadowed: Vec<(usize, String, String)>,
+    pub whitespace: Vec<String>,
+    /// 含まれるシンボリックリンク
+    pub links: Vec<LinkId>,
+    /// 各フォルダと、先読みしたその内容
+    pub dirs: Vec<(Entry, Option<oneshot::Receiver<Folder>>)>,
+    pub files: Vec<oneshot::Receiver<Vec<Entry>>>,
+}
+
+/// 結果を受け取る側が破棄された場合、開始前の処理は実行しない
+fn run<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> oneshot::Receiver<T> {
+    // gio::spawn_blocking では、大量の処理の待機中に、他の画面の処理を開始できない
+    static POOL: LazyLock<glib::ThreadPool> = LazyLock::new(|| {
+        let threads = thread::available_parallelism().map_or(1, |n| n.get() as u32);
+        glib::ThreadPool::shared(Some(threads)).unwrap()
+    });
+    let (sender, receiver) = oneshot::channel();
+    let job = move || {
+        if !sender.is_canceled() {
+            let _ = sender.send(job());
+        }
+    };
+    POOL.push(job).unwrap();
+    receiver
+}
+
+/// フォルダの内容を別スレッドで比較する。known に含まれるリンクは除外する
+pub fn scan_folder(
+    roots: Vec<PathBuf>,
+    known: HashSet<LinkId>,
+    options: Arc<ScanOptions>,
+) -> oneshot::Receiver<Folder> {
+    run(move || list_folder(&roots, known, &options))
+}
+
+fn list_folder(
+    roots: &[PathBuf],
+    mut known: HashSet<LinkId>,
+    options: &Arc<ScanOptions>,
+) -> Folder {
+    let mut folder = Folder::default();
+    let listing = || Listing::new(roots.len(), options.ignore_case, options.normalize_encoding);
+    let (mut dirs, mut files) = (listing(), listing());
+    for (pane, root) in roots.iter().enumerate().filter(|(_, root)| root.is_dir()) {
+        folder.present += 1;
+        let entries =
+            fs::read_dir(root).and_then(|entries| entries.collect::<io::Result<Vec<_>>>());
+        let entries = match entries {
+            Ok(entries) => entries,
+            Err(e) => {
+                folder.errors.push((pane, e.to_string()));
+                folder.different = true;
+                continue;
+            }
+        };
+        for entry in entries {
+            let name = match entry.file_name().into_string() {
+                Ok(name) => name,
+                Err(name) => {
+                    let path = root.join(name).to_string_lossy().into_owned();
+                    folder.invalid.push((pane, path));
+                    continue;
+                }
+            };
+            if options
+                .name_filters
+                .iter()
+                .any(|filter| filter.active && filter.is_match(&name))
+            {
+                continue;
+            }
+            let path = entry.path();
+            let metadata = match path.symlink_metadata() {
+                Ok(metadata) if !metadata.is_symlink() => metadata,
+                Ok(_) if options.ignore_symlinks => continue,
+                Ok(link) => {
+                    // 循環するリンクをたどり続けないようにする
+                    let id = (link.dev(), link.ino());
+                    if !known.insert(id) {
+                        continue;
+                    }
+                    folder.links.push(id);
+                    match path.metadata() {
+                        Ok(metadata) => metadata,
+                        Err(e) => {
+                            let message = match e.kind() {
+                                io::ErrorKind::NotFound => format!("{name}: Dangling symlink"),
+                                _ => format!("{name}: {e}"),
+                            };
+                            folder.errors.push((pane, message));
+                            folder.different = true;
+                            continue;
+                        }
+                    }
+                }
+                Err(e) => {
+                    folder.errors.push((pane, format!("{name}: {e}")));
+                    continue;
+                }
+            };
+            if metadata.is_dir() {
+                dirs.add(pane, name);
+            } else if metadata.is_file() {
+                files.add(pane, name);
+            }
+        }
+    }
+
+    let rows = |listing: &Listing| -> Vec<Vec<PathBuf>> {
+        let rows = listing.rows().into_iter();
+        rows.map(|names| roots.iter().zip(names).map(|(r, n)| r.join(n)).collect())
+            .collect()
+    };
+    for paths in rows(&dirs) {
+        let entry = Entry::new(paths.clone(), options);
+        if !entry.is_shown(options) {
+            continue;
+        }
+        // リンクをたどるかどうかは、表示順で前にあるフォルダの内容にも依存する
+        let has_link = entry.files.iter().flatten().any(|f| f.link.is_some());
+        let content = (!has_link).then(|| scan_folder(paths, HashSet::new(), options.clone()));
+        folder.dirs.push((entry, content));
+    }
+    let mut paths = rows(&files).into_iter();
+    loop {
+        // 1件ずつでは、小さいファイルの場合に受け渡しの負荷が比較を上回る
+        let chunk: Vec<_> = paths.by_ref().take(8).collect();
+        if chunk.is_empty() {
+            break;
+        }
+        let options = options.clone();
+        folder.files.push(run(move || {
+            let entries = chunk.into_iter().map(|paths| Entry::new(paths, &options));
+            entries.filter(|entry| entry.is_shown(&options)).collect()
+        }));
+    }
+    for listing in [dirs, files] {
+        folder.shadowed.extend(listing.shadowed);
+        folder.whitespace.extend(listing.whitespace);
+    }
+    folder
+}
+
 /// 属性の複製に対応しないファイルシステムがあるため、その失敗は無視する
 fn copy_attributes(source: &Path, target: &Path) {
     let source = gio::File::for_path(source);
@@ -412,6 +650,74 @@ mod tests {
         // 内容が変化した場合は、以前の結果を使用しない
         dir.file("same", b"one\ntwo changed\n");
         assert_eq!(plain(&base, &same), Comparison::Different);
+    }
+
+    #[test]
+    fn scanning() {
+        let dir = TempDir::new("scan");
+        let roots: Vec<PathBuf> = ["a", "b"].map(|name| dir.0.join(name)).into();
+        for root in &roots {
+            fs::create_dir_all(root.join("sub/deep")).unwrap();
+            for i in 0..20 {
+                fs::write(root.join(format!("{i:02}")), b"same").unwrap();
+            }
+        }
+        dir.file("a/05", b"changed");
+        dir.file("b/new", b"");
+        dir.file("a/sub/skip.o", b"");
+        symlink("..", roots[0].join("sub/link")).unwrap();
+        symlink("missing", roots[1].join("sub/broken")).unwrap();
+        let context = glib::MainContext::new();
+        let scan = |folder: &str, known: HashSet<LinkId>, options: &ScanOptions| {
+            let roots = roots.iter().map(|root| root.join(folder)).collect();
+            context
+                .block_on(scan_folder(roots, known, Arc::new(options.clone())))
+                .unwrap()
+        };
+        let names = |folder: Folder| -> Vec<(String, Comparison)> {
+            let files = folder.files.into_iter();
+            let files = files.flat_map(|entries| context.block_on(entries).unwrap());
+            files
+                .map(|entry| {
+                    let name = entry.paths[0].file_name().unwrap();
+                    (name.to_string_lossy().into_owned(), entry.comparison)
+                })
+                .collect()
+        };
+        let mut options = ScanOptions {
+            name_filters: vec![FilterEntry::new("", true, "*.o", FilterType::Shell)],
+            show_same: true,
+            show_new: true,
+            show_modified: true,
+            ..ScanOptions::default()
+        };
+
+        // 並列に比較しても、名前の順に並ぶ
+        let files = names(scan("", HashSet::new(), &options));
+        assert_eq!(files.len(), 21);
+        assert!(files.is_sorted_by_key(|(name, _)| name.clone()));
+        assert_eq!(files[5], ("05".into(), Comparison::Different));
+        // 指定した状態のファイルだけを含む
+        options.show_same = false;
+        let mut top = scan("", HashSet::new(), &options);
+        // フォルダの内容は先読みされる
+        let sub = top.dirs[0].1.take().unwrap();
+        let shown: Vec<_> = names(top).into_iter().map(|(name, _)| name).collect();
+        assert_eq!(shown, ["05", "new"]);
+
+        // リンクの先は先読みしない
+        let sub = context.block_on(sub).unwrap();
+        let read_ahead: Vec<_> = sub.dirs.iter().map(|(_, dir)| dir.is_some()).collect();
+        assert_eq!(read_ahead, [true, false]);
+        assert_eq!(sub.errors, [(1, "broken: Dangling symlink".to_string())]);
+        assert!(sub.files.is_empty());
+        // 既にたどったリンクは除外する
+        let again = scan("sub", sub.links.into_iter().collect(), &options);
+        assert_eq!((again.dirs.len(), again.errors.len()), (1, 0));
+        // 片方にだけ存在するフォルダと、どちらにも存在しないフォルダ
+        fs::create_dir(roots[0].join("only")).unwrap();
+        assert_eq!(scan("only", HashSet::new(), &options).present, 1);
+        assert_eq!(scan("none", HashSet::new(), &options).present, 0);
     }
 
     #[test]
