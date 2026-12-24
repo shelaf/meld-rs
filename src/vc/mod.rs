@@ -477,7 +477,7 @@ thread_local! {
     static TEMPORARY_FILES: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
 }
 
-/// 編集を防ぐため、読み取り専用とする
+/// 編集を防ぐため読み取り専用とし、リポジトリの内容を他のユーザーに公開しない
 fn write_temporary(label: &str, original: &Path, contents: &[u8]) -> io::Result<PathBuf> {
     let extension = original.extension().unwrap_or_default().to_string_lossy();
     let separator = if extension.is_empty() { "" } else { "." };
@@ -486,7 +486,7 @@ fn write_temporary(label: &str, original: &Path, contents: &[u8]) -> io::Result<
     let path = file.path().ok_or(io::ErrorKind::NotFound)?;
     TEMPORARY_FILES.with_borrow_mut(|files| files.push(path.clone()));
     fs::File::create(&path)?.write_all(contents)?;
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o444))?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o400))?;
     Ok(path)
 }
 

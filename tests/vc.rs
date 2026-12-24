@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -108,7 +109,10 @@ fn expect(vc: &Vc, expected: &[(&str, FileState)]) {
 }
 
 fn committed(vc: &Vc, path: &Path) -> String {
-    fs::read_to_string(vc.repository_file(path).unwrap()).unwrap()
+    let file = vc.repository_file(path).unwrap();
+    // 他のユーザーが読み取れず、本人も編集できない
+    assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o400);
+    fs::read_to_string(file).unwrap()
 }
 
 #[test]
