@@ -1338,7 +1338,7 @@ impl FileDiff {
         self.buffers[to].set_text(text);
         self.buffers[to].end_user_action();
         let this = self.this.clone();
-        glib::idle_add_local_once(move || {
+        glib::MainContext::default().spawn_local_with_priority(doc::task_priority(), async move {
             if let Some(diff) = this.upgrade() {
                 diff.vscroll_lock.set(false);
                 diff.sync_vscroll(from);
@@ -1576,7 +1576,7 @@ impl FileDiff {
             differ.conflicts.first().copied().or_else(first)
         };
         let this = self.this.clone();
-        glib::idle_add_local_once(move || {
+        glib::MainContext::default().spawn_local_with_priority(doc::task_priority(), async move {
             if let Some(diff) = this.upgrade().filter(|_| target.is_some()) {
                 diff.go_to_chunk(target, true);
             }

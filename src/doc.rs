@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::rc::Rc;
 
-use gtk::{gio, glib, prelude::*};
+use gtk::{gdk, gio, glib, prelude::*};
 
 use crate::recent::RecentType;
 use crate::vcview::VcView;
@@ -195,6 +195,12 @@ impl Base {
     }
 }
 
+/// 描画の直後の優先度。DEFAULT_IDLE では、GtkTreeView がすべての行の高さを計測し終えるまで
+/// 実行されないため、行が多いフォルダ比較の後に開いたファイルが空のまま表示される
+pub fn task_priority() -> glib::Priority {
+    glib::Priority::from(gdk::PRIORITY_REDRAW as i32 + 1)
+}
+
 /// 処理を末尾に追加する。base はタスクが保持する画面から取り出す
 pub fn add_task<D: Doc + 'static>(doc: &Rc<D>, task: impl Future<Output = ()> + 'static) {
     let base = doc.base();
@@ -203,9 +209,8 @@ pub fn add_task<D: Doc + 'static>(doc: &Rc<D>, task: impl Future<Output = ()> + 
         return;
     }
     let weak = Rc::downgrade(doc);
-    let runner = glib::MainContext::default().spawn_local_with_priority(
-        glib::Priority::DEFAULT_IDLE,
-        async move {
+    let runner =
+        glib::MainContext::default().spawn_local_with_priority(task_priority(), async move {
             loop {
                 let task = weak
                     .upgrade()
@@ -218,19 +223,16 @@ pub fn add_task<D: Doc + 'static>(doc: &Rc<D>, task: impl Future<Output = ()> + 
                 doc.base().progress.take();
                 doc.base().emit(Event::Busy);
             }
-        },
-    );
+        });
     base.runner.replace(Some(runner));
     base.emit(Event::Busy);
 }
 
 /// 入力や描画の処理を優先し、それらが済んだ後に再開する
 pub async fn yield_now() {
-    let (sender, receiver) = futures_channel::oneshot::channel();
-    glib::idle_add_local_once(move || {
-        let _ = sender.send(());
-    });
-    let _ = receiver.await;
+    let _ = glib::MainContext::default()
+        .spawn_local_with_priority(task_priority(), async {})
+        .await;
 }
 
 /// ヘッダーバーのうち、画面の種類に応じて表示する部分

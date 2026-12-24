@@ -390,6 +390,24 @@ fn missing_file(window: &Rc<Window>, folder: &Path) {
     doc.request_close();
 }
 
+// 行の多いフォルダ比較が行の高さを計測している間も、ファイルの読み込みは待たされない
+fn loading_while_measuring(window: &Rc<Window>, folder: &Path) {
+    let path = folder.join("busy.txt");
+    fs::write(&path, "busy\n").unwrap();
+    let files = vec![Some(gio::File::for_path(&path)), None];
+    let doc = glib::MainContext::default()
+        .block_on(window.open(files, DiffOptions::default(), true))
+        .unwrap()
+        .unwrap();
+    // GtkTreeView は、描画に次ぐ優先度で計測を続ける
+    let priority = glib::Priority::from(gtk::gdk::PRIORITY_REDRAW as i32 + 5);
+    let measuring = glib::idle_add_local_full(priority, || glib::ControlFlow::Continue);
+    wait_idle(&doc);
+    wait("読み込み", || editor(&doc.root(), 1).is_some());
+    measuring.remove();
+    doc.request_close();
+}
+
 // 改行の種類によらず、最終行の削除と同時に直前の改行も削除される
 fn last_line_deletion(window: &Rc<Window>, folder: &Path) {
     for (text, expected) in [
@@ -702,7 +720,7 @@ fn gui() {
     let window = Window::new(&app);
     window.window.set_default_size(1000, 700);
     window.window.present();
-    let tests: [(&str, fn(&Rc<Window>, &Path)); 11] = [
+    let tests: [(&str, fn(&Rc<Window>, &Path)); 12] = [
         ("buffer", |_, _| {
             buffer_lines();
             empty_buffer();
@@ -714,6 +732,7 @@ fn gui() {
         ("file", file_comparison),
         ("swap", swap_with_empty_pane),
         ("missing", missing_file),
+        ("busy", loading_while_measuring),
         ("delete", last_line_deletion),
         ("zoom", font_zoom),
         ("folder", folder_comparison),
