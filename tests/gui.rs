@@ -465,6 +465,47 @@ fn busy_indicator(window: &Rc<Window>, folder: &Path) {
     }
 }
 
+// 拡大率が整数でない場合も、一覧の行の境目からウィンドウの背後が透けない
+fn fractional_scale(window: &Rc<Window>, folder: &Path) {
+    let sides = ["scale-l", "scale-r"].map(|name| folder.join(name));
+    for (side, text) in sides.iter().zip(["l", "r"]) {
+        fs::create_dir_all(side).unwrap();
+        for i in 0..40 {
+            fs::write(side.join(format!("{i}")), text).unwrap();
+        }
+    }
+    // 列が狭い場合は、修正前でも透けない
+    let size = window.window.default_size();
+    window.window.set_default_size(1200, 800);
+    wait("大きさの変更", || window.window.width() > 1100);
+    let doc = open(window, &[&sides[0], &sides[1]]);
+    let paintable = gtk::WidgetPaintable::new(Some(&window.window));
+    let snapshot = gtk::Snapshot::new();
+    snapshot.scale(1.2, 1.2);
+    let (width, height) = (paintable.intrinsic_width(), paintable.intrinsic_height());
+    paintable.snapshot(&snapshot, width.into(), height.into());
+    // GPU がない環境では GTK が Cairo を選択し、この問題が発生しないため、明示する
+    let renderer = gtk::gsk::GLRenderer::new();
+    renderer.realize_for_display(&doc.root().display()).unwrap();
+    let texture = renderer.render_texture(snapshot.to_node().unwrap(), None);
+    let stride = texture.width() as usize * 4;
+    let mut data = vec![0; stride * texture.height() as usize];
+    texture.download(&mut data, stride);
+    renderer.unrealize();
+    // ウィンドウの外周には、影と丸い角がある
+    let margin = 40;
+    let rows = data.chunks(stride).enumerate();
+    for (y, row) in rows
+        .skip(margin)
+        .take(texture.height() as usize - 2 * margin)
+    {
+        let inner = &row[margin * 4..stride - margin * 4];
+        assert!(inner.chunks(4).all(|pixel| pixel[3] >= 250), "y = {y}");
+    }
+    doc.request_close();
+    window.window.set_default_size(size.0, size.1);
+}
+
 // 改行の種類によらず、最終行の削除と同時に直前の改行も削除される
 fn last_line_deletion(window: &Rc<Window>, folder: &Path) {
     for (text, expected) in [
@@ -781,13 +822,18 @@ fn gui() {
     println!("backend: {}", display.type_());
     style::init_font_css(&display);
     let flags = gio::ApplicationFlags::NON_UNIQUE;
-    let app = adw::Application::new(Some("org.gnome.Meld.Test"), flags);
+    // style.css も本体と同じように読み込む
+    let app = adw::Application::builder()
+        .application_id("org.gnome.Meld.Test")
+        .flags(flags)
+        .resource_base_path(config::RESOURCE_BASE)
+        .build();
     app.register(gio::Cancellable::NONE).unwrap();
     widgets::init();
     let window = Window::new(&app);
     window.window.set_default_size(1000, 700);
     window.window.present();
-    let tests: [(&str, fn(&Rc<Window>, &Path)); 13] = [
+    let tests: [(&str, fn(&Rc<Window>, &Path)); 14] = [
         ("buffer", |_, _| {
             buffer_lines();
             empty_buffer();
@@ -801,6 +847,7 @@ fn gui() {
         ("missing", missing_file),
         ("busy", loading_while_measuring),
         ("indicator", busy_indicator),
+        ("scale", fractional_scale),
         ("delete", last_line_deletion),
         ("zoom", font_zoom),
         ("folder", folder_comparison),
