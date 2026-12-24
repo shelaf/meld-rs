@@ -2429,16 +2429,15 @@ impl FileDiff {
     }
 
     fn swap(&self) {
-        let files: Option<Vec<gio::File>> = self.infos.iter().map(FileInfo::file).collect();
-        let modified = self.buffers.iter().any(|buffer| buffer.is_modified());
-        let Some(mut files) = files.filter(|_| !modified) else {
+        // ファイルを開いていないペインも、未保存の内容がなければ入れ替えられる
+        if self.buffers.iter().any(|buffer| buffer.is_modified()) {
             dialogs::error(
                 &self.root,
                 &gettext("Can't swap unsaved files"),
                 &gettext("Files must be saved to disk before swapping panes."),
             );
             return;
-        };
+        }
         if self.meta.borrow().tab_label.is_some() {
             dialogs::error(
                 &self.root,
@@ -2447,20 +2446,43 @@ impl FileDiff {
             );
             return;
         }
-        files.reverse();
+        let files: Vec<_> = self.infos.iter().rev().map(FileInfo::file).collect();
         let labels: Vec<_> = self
             .labels
             .iter()
             .rev()
             .map(PathLabel::custom_label)
             .collect();
-        self.set_files(files.into_iter().map(Some).collect(), Vec::new());
+        let empty: Vec<usize> = (0..self.num_panes)
+            .filter(|&pane| files[pane].is_none())
+            .collect();
+        self.set_files(files, Vec::new());
+        empty.into_iter().for_each(|pane| self.clear_pane(pane));
         for (pane, label) in labels.into_iter().enumerate() {
             if label.is_some() {
                 self.infos[pane].label.replace(label.clone());
             }
             self.labels[pane].set_custom_label(label);
         }
+    }
+
+    /// ファイルを開いていない状態に戻す。履歴に残さないため、読み込みの完了前に実行する
+    fn clear_pane(&self, pane: usize) {
+        let info = &self.infos[pane];
+        info.file.take();
+        info.save_file.take();
+        info.label.take();
+        info.source.take();
+        info.monitor.take();
+        info.mtime.take();
+        info.disk_mtime.take();
+        self.msg_areas[pane].clear();
+        self.open_buttons[pane].set_file(gio::File::NONE);
+        self.labels[pane].set_file(gio::File::NONE);
+        self.buffers[pane].set_text("");
+        self.buffers[pane].set_modified(false);
+        self.readonly_toggles[pane].set_visible(false);
+        self.set_editable(pane, true);
     }
 
     async fn confirm_close(&self) {

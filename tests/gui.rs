@@ -6,6 +6,7 @@
 
 use std::cell::Cell;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 use std::rc::Rc;
@@ -270,6 +271,66 @@ fn file_comparison(window: &Rc<Window>, folder: &Path) {
     click(&dialog(window), "_Discard");
     wait("タブを閉じる", || is_closed.get());
     assert_eq!(fs::read_to_string(&right).unwrap(), "a\nb\nc\nd\n");
+}
+
+// 片側にしか存在しないファイルを開いた場合も、空のペインと入れ替えられる
+fn swap_with_empty_pane(window: &Rc<Window>, folder: &Path) {
+    let (left, right) = (folder.join("swap-l"), folder.join("swap-r"));
+    fs::create_dir_all(&left).unwrap();
+    fs::create_dir_all(&right).unwrap();
+    let path = left.join("only.txt");
+    fs::write(&path, "only\n").unwrap();
+    // 編集できないファイルと入れ替えた後も、空のペインは編集できる
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+    let folders = open(window, &[&left, &right]);
+    let views = descendants::<gtk::TreeView>(&folders.root());
+    select(&views[0], "only.txt");
+    wait_idle(&folders);
+    run(&folders, "folder-compare");
+    wait_idle(&folders);
+    let tabs = descendants::<adw::TabView>(&window.window).remove(0);
+    let page = tabs.selected_page().unwrap();
+    wait("読み込み", || editor(&page.child(), 1).is_some());
+    let state = || {
+        wait("読み込み", || editor(&page.child(), 1).is_some());
+        [0, 1].map(|pane| {
+            let view = editor(&page.child(), pane).unwrap();
+            let buffer = view.buffer();
+            let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
+            (text.to_string(), view.is_editable())
+        })
+    };
+    let swap = || {
+        WidgetExt::activate_action(&page.child(), "view.swap-2-panes", None).unwrap();
+        wait_idle(&folders);
+        assert!(window.window.visible_dialog().is_none());
+    };
+    let (file, empty) = (("only".to_string(), false), (String::new(), true));
+    assert_eq!(state(), [file.clone(), empty.clone()]);
+    swap();
+    assert_eq!(state(), [empty.clone(), file.clone()]);
+    let title = page.title();
+    assert!(
+        title.starts_with("<unnamed> — ") && title.ends_with("only.txt"),
+        "{title}"
+    );
+    swap();
+    assert_eq!(state(), [file, empty]);
+
+    // 空のペインに未保存の内容がある場合は、失われないように入れ替えない
+    editor(&page.child(), 1).unwrap().buffer().set_text("new");
+    WidgetExt::activate_action(&page.child(), "view.swap-2-panes", None).unwrap();
+    dialog(window).force_close();
+    assert_eq!(state()[1].0, "new");
+    // 取り消した後は、再び入れ替えられる
+    editor(&page.child(), 1).unwrap().grab_focus();
+    WidgetExt::activate_action(&page.child(), "view.undo", None).unwrap();
+    wait("取り消し", || state()[1].0.is_empty());
+    swap();
+    assert_eq!(state()[1].0, "only");
+    tabs.close_page(&page);
+    wait_idle(&folders);
+    folders.request_close();
 }
 
 // 改行の種類によらず、最終行の削除と同時に直前の改行も削除される
@@ -584,7 +645,7 @@ fn gui() {
     let window = Window::new(&app);
     window.window.set_default_size(1000, 700);
     window.window.present();
-    let tests: [(&str, fn(&Rc<Window>, &Path)); 9] = [
+    let tests: [(&str, fn(&Rc<Window>, &Path)); 10] = [
         ("buffer", |_, _| {
             buffer_lines();
             buffer_newlines();
@@ -593,6 +654,7 @@ fn gui() {
             accelerators();
         }),
         ("file", file_comparison),
+        ("swap", swap_with_empty_pane),
         ("delete", last_line_deletion),
         ("zoom", font_zoom),
         ("folder", folder_comparison),
