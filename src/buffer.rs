@@ -23,6 +23,7 @@ pub struct BufferEdit<'a> {
     pub offset: usize,
     pub text: &'a str,
     pub start_line: usize,
+    /// content_lines の増減
     pub line_delta: isize,
 }
 
@@ -99,15 +100,16 @@ mod imp {
         fn insert_text(&self, iter: &mut gtk::TextIter, new_text: &str) {
             let offset = iter.offset() as usize;
             let start_line = iter.line() as usize;
+            let old_count = self.obj().content_lines();
             self.parent_insert_text(iter, new_text);
-            let line_delta = iter.line() as usize - start_line;
-            self.invalidate(start_line..start_line + 1, line_delta + 1);
+            let inserted = iter.line() as usize - start_line;
+            self.invalidate(start_line..start_line + 1, inserted + 1);
             self.notify_edit(&BufferEdit {
                 kind: EditKind::Insert,
                 offset,
                 text: new_text,
                 start_line,
-                line_delta: line_delta as isize,
+                line_delta: self.obj().content_lines() as isize - old_count as isize,
             });
         }
 
@@ -115,6 +117,7 @@ mod imp {
             let offset = start.offset() as usize;
             let text = self.obj().text(start, end, false);
             let (start_line, end_line) = (start.line() as usize, end.line() as usize);
+            let old_count = self.obj().content_lines();
             self.parent_delete_range(start, end);
             self.invalidate(start_line..end_line + 1, 1);
             self.notify_edit(&BufferEdit {
@@ -122,7 +125,7 @@ mod imp {
                 offset,
                 text: &text,
                 start_line,
-                line_delta: start_line as isize - end_line as isize,
+                line_delta: self.obj().content_lines() as isize - old_count as isize,
             });
         }
     }
@@ -160,6 +163,14 @@ impl MeldBuffer {
     pub fn set_filters(&self, filters: Vec<Regex>) {
         self.imp().filters.replace(filters);
         self.imp().filtered.borrow_mut().fill(None);
+    }
+
+    /// 比較に使用する行数。line_count は空の場合も1を返すため、存在しないファイルが空行と一致する
+    pub fn content_lines(&self) -> usize {
+        if self.char_count() == 0 {
+            return 0;
+        }
+        self.line_count() as usize
     }
 
     /// line が行数以上の場合は末尾を返す。iter_at_line は最終行の先頭を返すため使用できない
@@ -219,7 +230,7 @@ impl MeldBuffer {
         range: Range<usize>,
         read: impl Fn(usize) -> Rc<str>,
     ) -> Vec<Rc<str>> {
-        let count = self.line_count() as usize;
+        let count = self.content_lines();
         (range.start.min(count)..range.end.min(count))
             .map(|line| {
                 if let Some(text) = &cache.borrow()[line] {
@@ -241,7 +252,7 @@ pub struct FilteredLines(pub MeldBuffer);
 
 impl LineSource for RawLines {
     fn line_count(&self) -> usize {
-        self.0.line_count() as usize
+        self.0.content_lines()
     }
 
     fn lines(&self, range: Range<usize>) -> Vec<Rc<str>> {
@@ -252,7 +263,7 @@ impl LineSource for RawLines {
 
 impl LineSource for FilteredLines {
     fn line_count(&self) -> usize {
-        self.0.line_count() as usize
+        self.0.content_lines()
     }
 
     fn lines(&self, range: Range<usize>) -> Vec<Rc<str>> {

@@ -245,7 +245,8 @@ mod imp {
             }
 
             // 末尾の挿入を示す線と重ならないように2px空ける
-            let end = y_for_line(&*view, usize::MAX) + 2;
+            let is_empty = view.buffer().char_count() == 0;
+            let end = y_for_line(&*view, if is_empty { 0 } else { usize::MAX }) + 2;
             let margin = visible.y() + visible.height() - end;
             if margin > 0 {
                 snapshot.append_color(&theme.overscroll, &rect(end as f32, margin as f32));

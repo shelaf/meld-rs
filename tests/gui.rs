@@ -56,6 +56,25 @@ fn buffer_lines() {
     assert_eq!(raw.line_count(), lines(&raw, 0, usize::MAX).len());
 }
 
+// 空のバッファは0行とし、行数の増減もそれに合わせる
+fn empty_buffer() {
+    let buffer = MeldBuffer::default();
+    let raw = RawLines(buffer.clone());
+    assert_eq!((raw.line_count(), lines(&raw, 0, 1).len()), (0, 0));
+    let count = Rc::new(Cell::new(0));
+    buffer.set_edit_hook({
+        let count = count.clone();
+        move |_, edit| count.set(count.get() + edit.line_delta)
+    });
+    for (text, expected) in [("a", 1), ("", 0), ("\n", 2), ("a\nb\nc", 3), ("", 0)] {
+        buffer.set_text(text);
+        assert_eq!(
+            (raw.line_count(), count.get()),
+            (expected, expected as isize)
+        );
+    }
+}
+
 // 改行コードの種類によらず、行の内容に改行を含めない
 fn buffer_newlines() {
     let buffer = MeldBuffer::default();
@@ -331,6 +350,44 @@ fn swap_with_empty_pane(window: &Rc<Window>, folder: &Path) {
     tabs.close_page(&page);
     wait_idle(&folders);
     folders.request_close();
+}
+
+// 存在しない側は0行とみなし、空行を含むファイルの全体を1つの追加として扱う
+fn missing_file(window: &Rc<Window>, folder: &Path) {
+    let path = folder.join("missing-l.txt");
+    fs::write(&path, "a\n\nb\n").unwrap();
+    let files = vec![Some(gio::File::for_path(&path)), None];
+    let doc = glib::MainContext::default()
+        .block_on(window.open(files, DiffOptions::default(), true))
+        .unwrap()
+        .unwrap();
+    wait_idle(&doc);
+    let any: Rc<dyn std::any::Any> = doc.clone();
+    let diff = any.downcast::<FileDiff>().unwrap();
+    let text = |pane: usize| diff.contents()[pane].1.to_string();
+    let is_identical = || {
+        descendants::<gtk::Label>(&doc.root())
+            .iter()
+            .any(|label| label.is_mapped() && label.text() == "Files are identical")
+    };
+    editor(&doc.root(), 0).unwrap().grab_focus();
+    wait_idle(&doc);
+    assert!(!is_identical());
+    run(&doc, "file-push-right");
+    wait_idle(&doc);
+    assert_eq!(text(1), "a\n\nb");
+    wait("一致の表示", is_identical);
+    run(&doc, "undo");
+    wait_idle(&doc);
+    assert_eq!(text(1), "");
+    assert!(!is_identical());
+    // 追加された変更を削除すると、両側とも空になる
+    run(&doc, "file-delete");
+    wait_idle(&doc);
+    assert_eq!(text(0), "");
+    wait("一致の表示", is_identical);
+    run(&doc, "undo");
+    doc.request_close();
 }
 
 // 改行の種類によらず、最終行の削除と同時に直前の改行も削除される
@@ -645,9 +702,10 @@ fn gui() {
     let window = Window::new(&app);
     window.window.set_default_size(1000, 700);
     window.window.present();
-    let tests: [(&str, fn(&Rc<Window>, &Path)); 10] = [
+    let tests: [(&str, fn(&Rc<Window>, &Path)); 11] = [
         ("buffer", |_, _| {
             buffer_lines();
+            empty_buffer();
             buffer_newlines();
             buffer_filters();
             theme_colors();
@@ -655,6 +713,7 @@ fn gui() {
         }),
         ("file", file_comparison),
         ("swap", swap_with_empty_pane),
+        ("missing", missing_file),
         ("delete", last_line_deletion),
         ("zoom", font_zoom),
         ("folder", folder_comparison),

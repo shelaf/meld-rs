@@ -324,8 +324,8 @@ impl Differ {
                 })
                 .collect();
 
-            // 最終行の次の行への問い合わせにも応答する
-            let limit = self.seqlength[pane] + 1;
+            // 最終行の次の行への問い合わせにも応答する。行がない場合も、画面には1行分の領域がある
+            let limit = self.seqlength[pane].max(1) + 1;
             let mut cache = vec![Location::default(); limit];
             let mut filled = 0;
             let mut prev = None;

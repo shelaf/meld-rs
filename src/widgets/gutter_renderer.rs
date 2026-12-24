@@ -116,6 +116,10 @@ mod imp {
                 }
             }
 
+            // 空のバッファにも1行分の領域が表示されるが、行は存在しない
+            if self.obj().buffer().is_some_and(|b| b.char_count() == 0) {
+                return;
+            }
             let layout = self.layout(&(line + 1).to_string());
             let (text_width, text_height) = layout.pixel_size();
             let (y, height) = lines.line_yrange(line, gsv::GutterRendererAlignmentMode::First);
