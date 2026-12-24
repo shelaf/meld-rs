@@ -72,6 +72,13 @@ pub fn load_schema(id: &str) -> gio::Settings {
     gio::Settings::new_full(&schema, None::<&gio::SettingsBackend>, None)
 }
 
+/// 表示する状態の選択を、次回以降の比較へ引き継ぐ
+pub fn save_filters<'a>(key: &str, active: impl Iterator<Item = &'a str>) {
+    if let Err(e) = settings().set_strv(key, active.collect::<Vec<_>>()) {
+        glib::g_warning!("meld", "{key}: {e}");
+    }
+}
+
 /// 起動時に1回だけ実行する
 pub fn init() {
     SETTINGS.with(|cell| cell.get_or_init(|| load_schema(SCHEMA_ID)).clone());

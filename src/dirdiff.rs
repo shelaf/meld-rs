@@ -27,7 +27,7 @@ use crate::filters::FilterEntry;
 use crate::matchers::myers::Tag;
 use crate::misc::shorten_names;
 use crate::recent::RecentType;
-use crate::settings::{bind_view, meld_settings, settings};
+use crate::settings::{bind_view, meld_settings, save_filters, settings};
 use crate::tree::{self, FileState, Item, Row, Tree};
 use crate::widgets::chunk_map::{ChunkMap, Span};
 use crate::widgets::file_button::FileButton;
@@ -389,8 +389,24 @@ impl DirDiff {
             )
         };
         for (name, status) in STATUS_FILTERS {
-            self.base
-                .add_toggle(name, active.iter().any(|s| s == status), refresh());
+            self.base.add_toggle(
+                name,
+                active.iter().any(|s| s == status),
+                glib::clone!(
+                    #[weak]
+                    diff,
+                    move |_| {
+                        save_filters(
+                            "folder-status-filters",
+                            STATUS_FILTERS
+                                .iter()
+                                .filter(|(name, _)| diff.base.action_state(name))
+                                .map(|(_, status)| *status),
+                        );
+                        diff.load_folders();
+                    }
+                ),
+            );
         }
         self.base.add_toggle("folder-ignore-case", false, refresh());
         self.base

@@ -20,7 +20,7 @@ use crate::dialogs;
 use crate::doc::{self, Base, DiffOptions, Doc, Event, Meta, Visibility};
 use crate::files;
 use crate::recent::RecentType;
-use crate::settings::settings;
+use crate::settings::{save_filters, settings};
 use crate::tree::{self, FileState, Row, Tree};
 use crate::vc::{self, Action, Conflict, Entry, Task, Vc};
 use crate::widgets::file_button::FileButton;
@@ -241,7 +241,16 @@ impl VcView {
                 glib::clone!(
                     #[weak]
                     view,
-                    move |_| view.refresh()
+                    move |_| {
+                        save_filters(
+                            "vc-status-filters",
+                            STATUS_FILTERS
+                                .iter()
+                                .filter(|(_, name)| view.base.action_state(name))
+                                .map(|(filter, _)| *filter),
+                        );
+                        view.refresh();
+                    }
                 ),
             );
         }

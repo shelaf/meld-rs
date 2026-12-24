@@ -793,6 +793,7 @@ impl FileDiff {
     fn setup_buffer(self: &Rc<Self>, pane: usize) {
         let diff = self;
         let buffer = &self.buffers[pane];
+        bind_view(buffer, &[("highlight-syntax", "highlight-syntax")]);
         buffer.set_edit_hook(glib::clone!(
             #[weak]
             diff,

@@ -352,8 +352,12 @@ impl Entry {
 
     fn is_shown(&self, options: &ScanOptions) -> bool {
         let present = self.files.iter().flatten().count();
-        // フォルダは、内容が空の場合にのみ走査の後で取り除く
-        if self.files.iter().flatten().all(|file| file.is_dir) {
+        // すべてのペインにあるフォルダは、内容が空の場合にのみ走査の後で取り除く
+        if self
+            .files
+            .iter()
+            .all(|file| file.as_ref().is_some_and(|file| file.is_dir))
+        {
             return true;
         }
         if present == 1 {

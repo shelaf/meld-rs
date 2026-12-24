@@ -39,7 +39,7 @@ impl FilterEntry {
 
 pub fn compile(pattern: &str, filter_type: FilterType) -> Option<Regex> {
     let regex = match filter_type {
-        FilterType::Regex => format!("(?m){pattern}"),
+        FilterType::Regex => format!("(?m){}", from_python(pattern)),
         FilterType::Shell => {
             let patterns: Vec<String> = pattern.split_whitespace().map(shell_to_regex).collect();
             // 空のパターンはすべてに一致するため除外する
@@ -50,6 +50,50 @@ pub fn compile(pattern: &str, filter_type: FilterType) -> Option<Regex> {
         }
     };
     Regex::new(&regex).ok()
+}
+
+/// Python の re と書式の異なる部分(文字クラス内の [ & ~ と、8進数による文字の指定)を置き換える
+fn from_python(pattern: &str) -> String {
+    let mut regex = String::new();
+    let mut rest = pattern;
+    let mut in_class = false;
+    while let Some(c) = rest.chars().next() {
+        rest = &rest[c.len_utf8()..];
+        match c {
+            '\\' => {
+                let is_octal = |c: &u8| (b'0'..=b'7').contains(c);
+                let count = rest.bytes().take(3).take_while(is_octal).count();
+                // それ以外の \1 などは、グループの参照を表す
+                if rest.starts_with('0') || count == 3 || (in_class && count > 0) {
+                    let code = u32::from_str_radix(&rest[..count], 8).unwrap();
+                    regex += &format!(r"\x{{{code:x}}}");
+                    rest = &rest[count..];
+                    continue;
+                }
+                regex.push(c);
+                if let Some(next) = rest.chars().next() {
+                    regex.push(next);
+                    rest = &rest[next.len_utf8()..];
+                }
+            }
+            '[' if !in_class => {
+                in_class = true;
+                regex.push(c);
+                for (start, replacement) in [("^", "^"), ("]", r"\]")] {
+                    if let Some(after) = rest.strip_prefix(start) {
+                        regex += replacement;
+                        rest = after;
+                    }
+                }
+            }
+            '[' | '&' | '~' if in_class => regex.extend(['\\', c]),
+            _ => {
+                in_class &= c != ']';
+                regex.push(c);
+            }
+        }
+    }
+    regex
 }
 
 fn escape_class(text: &str) -> String {
@@ -124,6 +168,27 @@ mod tests {
         ] {
             let filter = FilterEntry::new("name", true, pattern, FilterType::Shell);
             assert_eq!(filter.is_match(filename), expected, "{pattern} {filename}");
+        }
+    }
+
+    // Python の re で有効な正規表現は、同じ意味で使用できる
+    #[test]
+    fn python_patterns() {
+        for (pattern, text, expected) in [
+            ("[[(].*", "a (b)", true),
+            ("[^[]x", "[x", false),
+            ("[]a]x", "]x", true),
+            ("[a&&b]", "&", true),
+            ("[a~~b]", "a", true),
+            (r"\101", "A", true),
+            (r"[\60-\71]", "5", true),
+            (r"\0", "0", false),
+            (r"(a)\1", "aa", true),
+            (r"\[a&b", "[a&b", true),
+        ] {
+            let filter = FilterEntry::new("name", true, pattern, FilterType::Regex);
+            assert!(filter.filter.is_some(), "{pattern}");
+            assert_eq!(filter.is_match(text), expected, "{pattern} {text}");
         }
     }
 

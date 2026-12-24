@@ -586,6 +586,23 @@ fn slow_comparison(window: &Rc<Window>, folder: &Path) {
     doc.request_close();
 }
 
+fn syntax_highlighting(window: &Rc<Window>, folder: &Path) {
+    let path = folder.join("syntax.py");
+    fs::write(&path, "import os\n").unwrap();
+    let doc = open(window, &[&path, &path]);
+    let is_enabled = || {
+        let buffer = editor(&doc.root(), 0).unwrap().buffer();
+        buffer.property::<bool>("highlight-syntax")
+    };
+    assert!(is_enabled());
+    settings::settings()
+        .set_boolean("highlight-syntax", false)
+        .unwrap();
+    assert!(!is_enabled());
+    settings::settings().reset("highlight-syntax");
+    doc.request_close();
+}
+
 // 拡大率が整数でない場合も、一覧の行の境目からウィンドウの背後が透けない
 fn fractional_scale(window: &Rc<Window>, folder: &Path) {
     let sides = ["scale-l", "scale-r"].map(|name| folder.join(name));
@@ -748,6 +765,51 @@ fn refresh_in_right_pane(window: &Rc<Window>, folder: &Path) {
     doc.request_close();
 }
 
+fn folder_filters(window: &Rc<Window>, folder: &Path) {
+    let (left, right) = (folder.join("filter-l"), folder.join("filter-r"));
+    fs::create_dir_all(left.join("only")).unwrap();
+    fs::create_dir_all(&right).unwrap();
+    fs::write(left.join("only/x"), "x").unwrap();
+    for (path, text) in [("Name", "new"), ("name", "old")] {
+        let side = if path == "Name" { &left } else { &right };
+        fs::write(side.join(path), text).unwrap();
+    }
+    let doc = open(window, &[&left, &right]);
+    let views = descendants::<gtk::TreeView>(&doc.root());
+    let toggle = |name: &str| {
+        doc.base().actions.activate_action(name, None);
+        wait_idle(&doc);
+    };
+    let rows = || {
+        let mut names = Vec::new();
+        let column = views[0].column(0).unwrap();
+        let model = views[0].model().unwrap();
+        model.foreach(|model, _, iter| {
+            column.cell_set_cell_data(model, iter, false, false);
+            let cells = column.cells().into_iter();
+            names.extend(
+                cells
+                    .filter_map(|cell| cell.downcast::<gtk::CellRendererText>().ok()?.text())
+                    .map(String::from),
+            );
+            false
+        });
+        names
+    };
+    assert!(rows().contains(&"only".into()), "{:?}", rows());
+
+    // 「新規」を表示しない場合は、片側にしかないフォルダも表示せず、選択を次回に引き継ぐ
+    toggle("folder-status-new");
+    assert!(!rows().contains(&"only".into()), "{:?}", rows());
+    let saved = settings::settings().strv("folder-status-filters");
+    assert!(!saved.iter().any(|name| name == "new"), "{saved:?}");
+    toggle("folder-status-new");
+    let saved = settings::settings().strv("folder-status-filters");
+    assert!(saved.iter().any(|name| name == "new"), "{saved:?}");
+
+    doc.request_close();
+}
+
 fn version_control(window: &Rc<Window>, folder: &Path) {
     if Command::new("git").arg("--version").output().is_err() {
         eprintln!("git がインストールされていないため省略する");
@@ -792,6 +854,10 @@ fn version_control(window: &Rc<Window>, folder: &Path) {
         "メッセージ\n\n本文\n\n"
     );
     assert_eq!(sh(&repo, "git status --short"), "");
+
+    // 状態の選択を次回に引き継ぐ
+    let saved = settings::settings().strv("vc-status-filters");
+    assert!(saved.iter().any(|name| name == "unknown"), "{saved:?}");
 
     // 競合を編集して保存し、タブを閉じるときに解決済みとする
     sh(&repo, "git merge other");
@@ -977,7 +1043,7 @@ fn gui() {
     let window = Window::new(&app);
     window.window.set_default_size(1000, 700);
     window.window.present();
-    let tests: [(&str, fn(&Rc<Window>, &Path)); 17] = [
+    let tests: [(&str, fn(&Rc<Window>, &Path)); 19] = [
         ("buffer", |_, _| {
             buffer_lines();
             empty_buffer();
@@ -989,6 +1055,7 @@ fn gui() {
         ("file", file_comparison),
         ("unsaved", unsaved_changes),
         ("slow", slow_comparison),
+        ("syntax", syntax_highlighting),
         ("swap", swap_with_empty_pane),
         ("missing", missing_file),
         ("busy", loading_while_measuring),
@@ -998,6 +1065,7 @@ fn gui() {
         ("zoom", font_zoom),
         ("folder", folder_comparison),
         ("refresh", refresh_in_right_pane),
+        ("filter", folder_filters),
         ("vc", version_control),
         ("archive", archive_comparison),
         ("image", image_comparison),
