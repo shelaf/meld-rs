@@ -1020,6 +1020,8 @@ fn gui() {
     unsafe {
         std::env::set_var("GSETTINGS_BACKEND", "memory");
         std::env::set_var("LANGUAGE", "C");
+        // git から起動した場合に設定される。config::init により除去される
+        std::env::set_var("GIT_DIR", "/nonexistent");
         for name in ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"] {
             std::env::set_var(name, folder.join(name));
         }

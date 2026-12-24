@@ -30,6 +30,11 @@ pub fn init() -> Result<(), glib::Error> {
     };
     // SAFETY: 起動直後の、他のスレッドを生成する前に実行する
     unsafe { setlocale(LocaleCategory::LcAll, "") };
+    // git difftool などから起動した場合に、別のリポジトリを操作することを防ぐ
+    for name in ["GIT_DIR", "GIT_WORK_TREE"] {
+        // SAFETY: 同上
+        unsafe { env::remove_var(name) };
+    }
     // 翻訳を読み込めない場合は英語で表示すればよく、起動は中止しない
     let _ = bindtextdomain(GETTEXT_DOMAIN, share_dir().join("locale"));
     let _ = bind_textdomain_codeset(GETTEXT_DOMAIN, "UTF-8");

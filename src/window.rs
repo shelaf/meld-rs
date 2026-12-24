@@ -85,6 +85,9 @@ impl Window {
             window,
             move |_, _| window.new_tab()
         ));
+        let menu = gio::SimpleAction::new("gear-menu", None);
+        let button: gtk::MenuButton = self.object("gear_menu_button");
+        menu.connect_activate(move |_, _| button.popup());
         self.stop.set_enabled(false);
         self.stop.connect_activate(glib::clone!(
             #[weak]
@@ -95,7 +98,7 @@ impl Window {
                 }
             }
         ));
-        for action in [&close, &new_tab, &self.stop] {
+        for action in [&close, &new_tab, &menu, &self.stop] {
             self.window.add_action(action);
         }
         let fullscreen = gio::PropertyAction::new("fullscreen", &self.window, "fullscreened");
@@ -542,7 +545,7 @@ impl Window {
     /// ファイルの数と種類に応じた比較を開く
     ///
     /// 1つのファイルを指定した場合は、バージョン管理上の内容との比較が別のタブとして開かれ、
-    /// None を返す。
+    /// None を返す。アーカイブを開けない場合も、エラーを表示して None を返す。
     pub async fn open(
         self: &Rc<Self>,
         mut files: Vec<Option<gio::File>>,
@@ -551,11 +554,17 @@ impl Window {
     ) -> Result<Option<Rc<dyn Doc>>, String> {
         for file in files.iter_mut().flatten() {
             if archive::is_archive(file) {
-                *file = archive::extract(file).await.map_err(|e| {
-                    gettext("Error mounting archive {uri}: {error}")
-                        .replace("{uri}", &file.uri())
-                        .replace("{error}", &e)
-                })?;
+                match archive::extract(file).await {
+                    Ok(folder) => *file = folder,
+                    Err(e) => {
+                        let message = gettext("Error mounting archive {uri}: {error}")
+                            .replace("{uri}", &file.uri())
+                            .replace("{error}", &e);
+                        let title = gettext("Failed to mount archive");
+                        dialogs::error(&self.window, &title, &message);
+                        return Ok(None);
+                    }
+                }
             }
         }
         let doc = match files.as_slice() {

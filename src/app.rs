@@ -4,6 +4,7 @@
 // Meld の meld/meldapp.py と meld/accelerators.py を Rust へ移植したもの
 
 use std::cell::{Cell, RefCell};
+use std::ffi::{c_int, c_uint};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -25,8 +26,9 @@ use crate::window::Window;
 
 /// コマンドラインの指定に誤りがある場合の終了コード
 const USAGE_ERROR: u8 = 2;
+const SIGINT: c_int = 2;
 
-pub const ACCELERATORS: [(&str, &[&str]); 45] = [
+pub const ACCELERATORS: [(&str, &[&str]); 46] = [
     ("app.quit", &["<Primary>Q"]),
     ("app.help", &["F1"]),
     ("app.preferences", &["<Primary>comma"]),
@@ -54,6 +56,7 @@ pub const ACCELERATORS: [(&str, &[&str]); 45] = [
     ("view.save-all", &["<Primary><Shift>L"]),
     ("view.save-as", &["<Primary><Shift>S"]),
     ("win.close", &["<Primary>W"]),
+    ("win.gear-menu", &["F10"]),
     ("win.fullscreen", &["F11"]),
     ("win.new-tab", &["<Primary>N"]),
     ("win.stop", &["Escape"]),
@@ -88,6 +91,22 @@ pub struct App {
     app: adw::Application,
     windows: RefCell<Vec<Rc<Window>>>,
     exit_code: Cell<u8>,
+}
+
+// Rust のバインディングに含まれない関数を補う
+unsafe extern "C" {
+    fn g_unix_signal_add(
+        signum: c_int,
+        handler: glib::ffi::GSourceFunc,
+        data: glib::ffi::gpointer,
+    ) -> c_uint;
+}
+
+unsafe extern "C" fn quit(_data: glib::ffi::gpointer) -> glib::ffi::gboolean {
+    if let Some(app) = gio::Application::default() {
+        app.quit();
+    }
+    glib::ffi::G_SOURCE_REMOVE
 }
 
 pub fn run() -> glib::ExitCode {
@@ -126,6 +145,9 @@ pub fn run() -> glib::ExitCode {
         glib::ExitCode::FAILURE,
         move |_, command_line| this.on_command_line(command_line)
     ));
+    // 展開したアーカイブなどを削除してから終了する
+    // SAFETY: quit は、GTK を使用するこのスレッドのメインループから呼び出される
+    unsafe { g_unix_signal_add(SIGINT, Some(quit), std::ptr::null_mut()) };
     let status = app.run();
     vc::remove_temporary_files();
     archive::remove_extracted();
@@ -138,6 +160,7 @@ pub fn run() -> glib::ExitCode {
 impl App {
     fn startup(self: &Rc<Self>) {
         gtk::Window::set_default_icon_name(ICON_NAME);
+        sourceview5::init();
         widgets::init();
         settings::init();
         if let Some(display) = gdk::Display::default() {
@@ -186,18 +209,20 @@ impl App {
     }
 
     fn show_about(self: &Rc<Self>) {
-        let dialog = adw::AboutDialog::builder()
-            .application_icon(ICON_NAME)
-            .application_name("Meld")
-            .version(env!("CARGO_PKG_VERSION"))
-            .comments("Rust port of Meld")
-            .website("https://meld.app/")
-            .license_type(gtk::License::Gpl20)
-            .copyright("Copyright © 2002-2009 Stephen Kennedy\nCopyright © 2009-2026 Kai Willadsen")
-            .developers(["Kai Willadsen", "Stephen Kennedy", "Vincent Legoll"])
-            .artists(["GNOME Project", "Josef Vybíral"])
-            .translator_credits(gettext("translator-credits"))
-            .build();
+        // 名称、更新履歴、Web サイト、ライセンスは metainfo から設定される
+        let metainfo = format!("{RESOURCE_BASE}/org.gnome.Meld.metainfo.xml");
+        let dialog = adw::AboutDialog::from_appdata(&metainfo, None);
+        dialog.set_application_icon(ICON_NAME);
+        dialog.set_version(env!("CARGO_PKG_VERSION"));
+        dialog.set_comments("Rust port of Meld");
+        // 移植で生じた不具合が、元の Meld へ報告されることを防ぐ
+        dialog.set_issue_url("https://github.com/shelaf/meld-rs/issues");
+        dialog.set_copyright(
+            "Copyright © 2002-2009 Stephen Kennedy\nCopyright © 2009-2026 Kai Willadsen",
+        );
+        dialog.set_developers(&["Kai Willadsen", "Stephen Kennedy", "Vincent Legoll"]);
+        dialog.set_artists(&["GNOME Project", "Josef Vybíral"]);
+        dialog.set_translator_credits(&gettext("translator-credits"));
         dialog.present(self.app.active_window().as_ref());
     }
 
