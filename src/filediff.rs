@@ -5,6 +5,8 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use adw::prelude::*;
 use futures_util::StreamExt;
@@ -20,7 +22,7 @@ use crate::dialogs;
 use crate::doc::{self, Base, Doc, Event, Meta, State, Visibility};
 use crate::files;
 use crate::filters::FilterEntry;
-use crate::matchers::differ::{ChunkChanges, Differ, LineSource, MergedChunk};
+use crate::matchers::differ::{ChunkChanges, Differ, LineSource, MergedChunk, diff_all};
 use crate::matchers::merge::{merge_2_files, merge_3_files};
 use crate::matchers::myers::{DiffChunk, Tag, inline_opcodes};
 use crate::misc::{all_same, calc_syncpoint, shorten_names};
@@ -45,6 +47,8 @@ use crate::widgets::{Comparison, PaneChunks};
 const LINE_LENGTH_LIMIT: i32 = 16 * 1024;
 /// 行内の比較を行う文字数の上限
 const INLINE_LIMIT: usize = 20000;
+/// 比較がこの時間を超えた場合は、画面を操作できるように、完了を待たずに処理を戻す
+const COMPARE_WAIT: Duration = Duration::from_millis(50);
 const LEFT: isize = -1;
 const RIGHT: isize = 1;
 
@@ -144,7 +148,8 @@ impl FileInfo {
             gio::FileQueryInfoFlags::NONE,
             gio::Cancellable::NONE,
         ) {
-            Ok(info) => info.boolean(attribute),
+            // 途中までの内容や、変換に失敗した内容で上書きしない
+            Ok(info) => info.boolean(attribute) && self.state.get() != LoadState::Error,
             Err(e) => e.matches(gio::IOErrorEnum::NotFound),
         }
     }
@@ -260,6 +265,10 @@ pub struct FileDiff {
     /// 編集を比較結果と履歴へ反映する。読み込み中は無効にする
     live: Cell<bool>,
     replaying: Cell<bool>,
+    /// 読み込み後の最初の比較の実行中
+    first_compare: Cell<bool>,
+    /// 編集の回数。別スレッドでの比較中に内容が変化したかどうかの判定に使用する
+    edits: Cell<usize>,
     /// 終了していない user action の数
     open_actions: Vec<Cell<i32>>,
     hscroll_lock: Cell<bool>,
@@ -312,6 +321,14 @@ impl Doc for FileDiff {
             }
         }
         self.recompute_label();
+    }
+
+    fn stop(&self) {
+        // 読み込みを中断すると、途中までの内容が残る
+        if !self.is_loading() {
+            self.first_compare.set(false);
+            self.base.stop();
+        }
     }
 
     fn request_close(&self) {
@@ -405,6 +422,8 @@ impl FileDiff {
             focus: Cell::default(),
             live: Cell::new(true),
             replaying: Cell::default(),
+            first_compare: Cell::default(),
+            edits: Cell::default(),
             hscroll_lock: Cell::default(),
             vscroll_lock: Cell::default(),
             force_highlight: Cell::default(),
@@ -648,11 +667,17 @@ impl FileDiff {
                 glib::clone!(
                     #[weak]
                     diff,
-                    move |action, chunk| match action {
-                        ChunkAction::Replace => diff.replace_chunk(from, to, chunk),
-                        ChunkAction::Delete => diff.delete_chunk(from, chunk),
-                        ChunkAction::CopyUp => diff.copy_chunk(from, to, chunk, true),
-                        ChunkAction::CopyDown => diff.copy_chunk(from, to, chunk, false),
+                    move |action, chunk| {
+                        // 比較が完了するまでは、以前の内容に対する変更が表示されている
+                        if !diff.live.get() {
+                            return;
+                        }
+                        match action {
+                            ChunkAction::Replace => diff.replace_chunk(from, to, chunk),
+                            ChunkAction::Delete => diff.delete_chunk(from, chunk),
+                            ChunkAction::CopyUp => diff.copy_chunk(from, to, chunk, true),
+                            ChunkAction::CopyDown => diff.copy_chunk(from, to, chunk, false),
+                        }
                     }
                 ),
             );
@@ -1347,6 +1372,7 @@ impl FileDiff {
     }
 
     fn on_edit(&self, pane: usize, edit: &BufferEdit) {
+        self.edits.set(self.edits.get() + 1);
         if !self.live.get() {
             return;
         }
@@ -1482,12 +1508,46 @@ impl FileDiff {
         }
     }
 
+    fn is_loading(&self) -> bool {
+        let is_loading = |info: &FileInfo| info.state.get() == LoadState::Loading;
+        self.infos.iter().any(is_loading)
+    }
+
     pub fn refresh(&self) {
         // 読み込み中の場合は、完了後に比較が実行される
-        if self.live.get() {
-            self.clear_comparison();
-            self.compare();
+        if self.is_loading() {
+            return;
         }
+        if self.first_compare.get() {
+            // 新しい設定で比較をやり直させる
+            self.edits.set(self.edits.get() + 1);
+            return;
+        }
+        // 実行中の比較の結果は、これから開始する比較の結果より後に反映してはならない
+        self.base.stop();
+        self.clear_comparison();
+        let (job, result) = self.start_compare();
+        if let Ok(diffs) = result.recv_timeout(COMPARE_WAIT) {
+            self.finish_compare(diffs);
+            self.set_live(true);
+            return;
+        }
+        let Some(this) = self.this.upgrade() else {
+            return;
+        };
+        let focus = self.views.iter().position(|view| view.is_focus());
+        self.set_live(false);
+        let diff = this.clone();
+        doc::add_task(&this, async move {
+            diff.wait_compare(job, result).await;
+            if diff.is_loading() {
+                return;
+            }
+            diff.set_live(true);
+            if let Some(pane) = focus {
+                diff.views[pane].grab_focus();
+            }
+        });
     }
 
     fn clear_comparison(&self) {
@@ -1506,17 +1566,49 @@ impl FileDiff {
         }
     }
 
-    fn compare(&self) {
+    fn start_compare(&self) -> (gio::JoinHandle<()>, mpsc::Receiver<[Vec<DiffChunk>; 2]>) {
         let points = self.syncpoints.lines();
+        let mut syncpoints: [Vec<_>; 2] = Default::default();
+        for (side, other) in (0..self.num_panes).filter(|&pane| pane != 1).enumerate() {
+            syncpoints[side] = points
+                .iter()
+                .map(|lines| (lines[1], lines[other]))
+                .collect();
+        }
+        self.comparison.differ.borrow_mut().syncpoints = syncpoints.clone();
+        let texts: Vec<_> = self
+            .buffers
+            .iter()
+            .map(|buffer| FilteredLines(buffer.clone()).lines(0..usize::MAX))
+            .collect();
+        let (sender, receiver) = mpsc::channel();
+        let job = gio::spawn_blocking(move || {
+            // 比較が中止された場合は、受信側が存在しない
+            let _ = sender.send(diff_all(&texts, &syncpoints));
+        });
+        (job, receiver)
+    }
+
+    async fn wait_compare(
+        &self,
+        mut job: gio::JoinHandle<()>,
+        mut result: mpsc::Receiver<[Vec<DiffChunk>; 2]>,
+    ) {
+        loop {
+            let edits = self.edits.get();
+            job.await.unwrap();
+            if edits == self.edits.get() {
+                break;
+            }
+            (job, result) = self.start_compare();
+        }
+        self.finish_compare(result.recv().unwrap());
+    }
+
+    fn finish_compare(&self, diffs: [Vec<DiffChunk>; 2]) {
         self.update_differ(|differ, texts| {
             differ.ignore_blanks = settings().boolean("ignore-blank-lines");
-            for (side, other) in (0..self.num_panes).filter(|&pane| pane != 1).enumerate() {
-                differ.syncpoints[side] = points
-                    .iter()
-                    .map(|lines| (lines[1], lines[other]))
-                    .collect();
-            }
-            differ.set_sequences(texts)
+            differ.set_diffs(diffs, texts)
         });
         self.on_cursor_moved(true);
         self.queue_draw();
@@ -1533,14 +1625,17 @@ impl FileDiff {
     }
 
     /// すべてのファイルを読み込んだ後の最初の比較
-    fn compare_loaded(&self) {
+    async fn compare_loaded(&self) {
+        self.first_compare.set(true);
         if self.auto_merge {
+            let (job, result) = self.start_compare();
+            job.await.unwrap();
             let filtered: Vec<FilteredLines> =
                 self.buffers.iter().cloned().map(FilteredLines).collect();
             let texts: Vec<&dyn LineSource> = filtered.iter().map(|text| text as _).collect();
             let mut differ = Differ::default();
             differ.auto_merge = true;
-            differ.set_sequences(&texts);
+            differ.set_diffs(result.recv().unwrap(), &texts);
             let (merged, unresolved) =
                 self.with_raw_texts(|texts| merge_3_files(&differ, texts, true));
             self.comparison.differ.borrow_mut().unresolved = unresolved;
@@ -1550,7 +1645,13 @@ impl FileDiff {
         for buffer in &self.buffers {
             buffer.place_cursor(&buffer.start_iter());
         }
-        self.compare();
+        let (job, result) = self.start_compare();
+        self.wait_compare(job, result).await;
+        self.first_compare.set(false);
+        // 比較中に、別のファイルを開く操作が行われた場合
+        if self.is_loading() {
+            return;
+        }
         self.set_live(true);
 
         let languages: Vec<Option<gsv::Language>> = self
@@ -2007,7 +2108,7 @@ impl FileDiff {
                 .iter()
                 .all(|info| info.state.get() == LoadState::Finished)
             {
-                diff.compare_loaded();
+                diff.compare_loaded().await;
             }
             diff.recompute_label();
         });
@@ -2226,10 +2327,19 @@ impl FileDiff {
         );
     }
 
+    /// 読み込み中のバッファも変更ありとなるが、途中までの内容を保存の対象としない
+    fn is_unsaved(&self, pane: usize) -> bool {
+        self.buffers[pane].is_modified() && self.infos[pane].state.get() != LoadState::Loading
+    }
+
+    fn has_unsaved(&self) -> bool {
+        (0..self.num_panes).any(|pane| self.is_unsaved(pane))
+    }
+
     /// 未保存の変更を破棄してよい場合に true を返す
     async fn confirm_discard(&self, panes: std::ops::Range<usize>) -> bool {
         let unsaved: Vec<String> = panes
-            .filter(|&pane| self.buffers[pane].is_modified())
+            .filter(|&pane| self.is_unsaved(pane))
             .map(|pane| format!("\t• {}", self.infos[pane].label()))
             .collect();
         if unsaved.is_empty() {
@@ -2333,10 +2443,10 @@ impl FileDiff {
 
     /// 保存に成功した場合に true を返す
     async fn save(&self, pane: usize, save_as: bool, overwrite: bool) -> bool {
-        if !self.live.get() {
+        let info = &self.infos[pane];
+        if info.state.get() == LoadState::Loading {
             return false;
         }
-        let info = &self.infos[pane];
         let mut target = info.target().filter(|_| !save_as && info.writable());
         let selected = target.is_none();
         if selected {
@@ -2349,8 +2459,9 @@ impl FileDiff {
         }
         let Some(target) = target else { return false };
 
+        let closing = self.base.state.get() == State::Closing;
         if !selected && !overwrite && info.mtime.get() != info.disk_mtime.get() {
-            self.show_overwrite_prompt(pane, &target);
+            self.show_overwrite_prompt(pane, &target, closing);
             return false;
         }
         let source = info.source.borrow().clone();
@@ -2375,11 +2486,15 @@ impl FileDiff {
             self.labels[pane].set_file(Some(&target));
             self.open_buttons[pane].set_file(Some(&target));
         }
+        let had_error = info.state.get() == LoadState::Error;
+        if had_error {
+            info.state.set(LoadState::Finished);
+        }
         info.update_mtime();
         self.watch(pane);
         self.undo.borrow_mut().checkpoint(pane);
         self.buffers[pane].set_modified(false);
-        if selected {
+        if selected || had_error {
             self.update_writable(pane);
         }
         self.recompute_label();
@@ -2395,7 +2510,8 @@ impl FileDiff {
         true
     }
 
-    fn show_overwrite_prompt(&self, pane: usize, file: &gio::File) {
+    /// closing はタブを閉じる途中の保存かどうかを表す
+    fn show_overwrite_prompt(&self, pane: usize, file: &gio::File, closing: bool) {
         let this = self.this.clone();
         self.msg_areas[pane].show(
             Some("dialog-warning-symbolic"),
@@ -2411,7 +2527,11 @@ impl FileDiff {
             move |response| {
                 let Some(diff) = this.upgrade() else { return };
                 if response == gtk::ResponseType::Accept {
-                    glib::spawn_future_local(async move { diff.save(pane, false, true).await });
+                    glib::spawn_future_local(async move {
+                        if diff.save(pane, false, true).await && closing && !diff.has_unsaved() {
+                            diff.request_close();
+                        }
+                    });
                 }
             },
         );
@@ -2499,14 +2619,17 @@ impl FileDiff {
             return;
         }
         self.base.set_state(State::Closing);
-        // 読み込み中のバッファも変更ありとなるが、途中までの内容でファイルを上書きしてはならない
-        if self.live.get() && self.buffers.iter().any(|buffer| buffer.is_modified()) {
+        if self.has_unsaved() {
             let Some(panes) = self.ask_panes_to_save().await else {
                 self.base.set_state(State::Normal);
                 return;
             };
-            for pane in panes {
-                if !self.save(pane, false, false).await {
+            if let Some(panes) = panes {
+                for pane in panes {
+                    self.save(pane, false, false).await;
+                }
+                // 保存に失敗したものと、保存の対象から外したものは、破棄せずにタブに残す
+                if self.has_unsaved() {
                     self.base.set_state(State::Normal);
                     return;
                 }
@@ -2519,8 +2642,8 @@ impl FileDiff {
         self.base.close();
     }
 
-    /// 保存するペインを返す。閉じる操作が取り消された場合は None
-    async fn ask_panes_to_save(&self) -> Option<Vec<usize>> {
+    /// 保存するペイン(すべて破棄する場合は None)を返す。閉じる操作が取り消された場合は外側が None
+    async fn ask_panes_to_save(&self) -> Option<Option<Vec<usize>>> {
         let builder =
             gtk::Builder::from_resource(&format!("{RESOURCE_BASE}/ui/save-confirm-dialog.ui"));
         let dialog: adw::AlertDialog = builder.object("save-confirm-dialog").unwrap();
@@ -2529,10 +2652,11 @@ impl FileDiff {
             .and_downcast::<adw::PreferencesGroup>()
             .unwrap();
         let mut checks = Vec::new();
-        for (buffer, info) in self.buffers.iter().zip(&self.infos) {
+        for (pane, info) in self.infos.iter().enumerate() {
+            let is_unsaved = self.is_unsaved(pane);
             let check = gtk::CheckButton::builder()
-                .sensitive(buffer.is_modified())
-                .active(buffer.is_modified())
+                .sensitive(is_unsaved)
+                .active(is_unsaved)
                 .valign(gtk::Align::Center)
                 .build();
             let row = adw::ActionRow::builder()
@@ -2550,9 +2674,9 @@ impl FileDiff {
                     .iter()
                     .enumerate()
                     .filter(|(_, check)| check.is_active());
-                Some(selected.map(|(pane, _)| pane).collect())
+                Some(Some(selected.map(|(pane, _)| pane).collect()))
             }
-            "discard" => Some(Vec::new()),
+            "discard" => Some(None),
             _ => None,
         }
     }

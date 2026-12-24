@@ -465,6 +465,127 @@ fn busy_indicator(window: &Rc<Window>, folder: &Path) {
     }
 }
 
+fn file_diff(doc: &Rc<dyn Doc>) -> Rc<FileDiff> {
+    let any: Rc<dyn std::any::Any> = doc.clone();
+    any.downcast::<FileDiff>().unwrap()
+}
+
+#[track_caller]
+fn insert(doc: &Rc<dyn Doc>, pane: usize, text: &str) {
+    let buffer = editor(&doc.root(), pane).unwrap().buffer();
+    buffer.insert(&mut buffer.start_iter(), text);
+}
+
+fn unsaved_changes(window: &Rc<Window>, folder: &Path) {
+    let paths = ["unsaved-l", "unsaved-r"].map(|name| folder.join(name));
+    let read = |pane: usize| fs::read_to_string(&paths[pane]).unwrap();
+    let open_edited = || {
+        for path in &paths {
+            fs::write(path, "a\n").unwrap();
+        }
+        let doc = open(window, &[&paths[0], &paths[1]]);
+        insert(&doc, 0, "l\n");
+        insert(&doc, 1, "r\n");
+        wait_idle(&doc);
+        let is_closed = Rc::new(Cell::new(false));
+        window.on_tab_closed(&doc, {
+            let is_closed = is_closed.clone();
+            move || is_closed.set(true)
+        });
+        (doc, is_closed)
+    };
+
+    // 保存の対象から外したペインの変更は、破棄せずにタブに残す
+    let (doc, is_closed) = open_edited();
+    doc.request_close();
+    let confirm = dialog(window);
+    descendants::<gtk::CheckButton>(&confirm)[1].set_active(false);
+    click(&confirm, "_Save");
+    wait("左の保存", || read(0) == "l\na\n");
+    wait_idle(&doc);
+    assert_eq!((is_closed.get(), read(1).as_str()), (false, "a\n"));
+
+    // ディスク上で変更されたファイルは、上書きを確認して保存した後にタブを閉じる
+    std::thread::sleep(Duration::from_millis(20));
+    fs::write(&paths[1], "changed\n").unwrap();
+    let has_button = |label: &str| {
+        let buttons = descendants::<gtk::Button>(&doc.root());
+        buttons
+            .iter()
+            .any(|button| button.label().is_some_and(|text| text == label))
+    };
+    wait("変更の通知", || has_button("_Reload"));
+    doc.request_close();
+    click(&dialog(window), "_Save");
+    wait("上書きの確認", || has_button("Save Anyway"));
+    click(&doc.root(), "Save Anyway");
+    wait("タブを閉じる", || is_closed.get());
+    assert_eq!(read(1), "r\na\n");
+
+    // 他のペインの読み込みに失敗した場合も、未保存の変更の確認と保存ができる
+    let long = folder.join("long");
+    fs::write(&long, "x".repeat(20000)).unwrap();
+    let (doc, is_closed) = open_edited();
+    file_diff(&doc).set_files(vec![None, Some(gio::File::for_path(&long))], Vec::new());
+    wait_idle(&doc);
+    assert!(editor(&doc.root(), 0).is_none());
+    doc.request_close();
+    click(&dialog(window), "_Cancel");
+    wait_idle(&doc);
+    assert!(!is_closed.get());
+    // 更新すると比較と編集が可能になるが、途中までの内容で元のファイルは上書きしない
+    run(&doc, "refresh");
+    wait_idle(&doc);
+    assert!(editor(&doc.root(), 0).unwrap().is_editable());
+    assert!(!editor(&doc.root(), 1).unwrap().is_editable());
+    doc.request_close();
+    click(&dialog(window), "_Save");
+    wait("タブを閉じる", || is_closed.get());
+    assert_eq!(read(0), "l\na\n");
+    assert_eq!(fs::read(&long).unwrap().len(), 20000);
+}
+
+fn slow_comparison(window: &Rc<Window>, folder: &Path) {
+    // 同じ行が多数ある無関係な内容の比較には、長い時間を要する
+    let mut seed = 1u32;
+    let paths = ["slow-l", "slow-r"].map(|name| {
+        let lines = (0..2500).map(|_| {
+            seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
+            format!("{}\n", (seed >> 16) % 500)
+        });
+        let path = folder.join(name);
+        fs::write(&path, lines.collect::<String>()).unwrap();
+        path
+    });
+    let files = || paths.iter().map(|path| Some(gio::File::for_path(path)));
+    let doc = open(window, &[&paths[0], &paths[1]]);
+    let is_editable = || editor(&doc.root(), 0).is_some();
+    assert!(is_editable());
+
+    // 計算中も画面は応答し、停止と再実行ができる
+    let start = Instant::now();
+    run(&doc, "refresh");
+    assert!(start.elapsed() < Duration::from_millis(500));
+    assert!(doc.base().is_busy() && !is_editable());
+    doc.stop();
+    assert!(!doc.base().is_busy());
+    run(&doc, "refresh");
+    wait_idle(&doc);
+    assert!(is_editable());
+    assert!(doc.base().actions.is_action_enabled("next-change"));
+
+    // 読み込みは停止の対象とせず、途中までの内容を残さない
+    file_diff(&doc).set_files(files().collect(), Vec::new());
+    doc.stop();
+    wait_idle(&doc);
+    assert!(is_editable());
+    assert_eq!(
+        file_diff(&doc).contents()[0].1.trim_end(),
+        fs::read_to_string(&paths[0]).unwrap().trim_end()
+    );
+    doc.request_close();
+}
+
 // 拡大率が整数でない場合も、一覧の行の境目からウィンドウの背後が透けない
 fn fractional_scale(window: &Rc<Window>, folder: &Path) {
     let sides = ["scale-l", "scale-r"].map(|name| folder.join(name));
@@ -856,7 +977,7 @@ fn gui() {
     let window = Window::new(&app);
     window.window.set_default_size(1000, 700);
     window.window.present();
-    let tests: [(&str, fn(&Rc<Window>, &Path)); 15] = [
+    let tests: [(&str, fn(&Rc<Window>, &Path)); 17] = [
         ("buffer", |_, _| {
             buffer_lines();
             empty_buffer();
@@ -866,6 +987,8 @@ fn gui() {
             accelerators();
         }),
         ("file", file_comparison),
+        ("unsaved", unsaved_changes),
+        ("slow", slow_comparison),
         ("swap", swap_with_empty_pane),
         ("missing", missing_file),
         ("busy", loading_while_measuring),

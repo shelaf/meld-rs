@@ -91,7 +91,7 @@ impl Window {
             window,
             move |_, _| {
                 if let Some(doc) = window.current() {
-                    doc.base().stop();
+                    doc.stop();
                 }
             }
         ));

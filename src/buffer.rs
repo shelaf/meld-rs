@@ -6,6 +6,7 @@
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use fancy_regex::Regex;
 use gtk::glib;
@@ -27,7 +28,7 @@ pub struct BufferEdit<'a> {
     pub line_delta: isize,
 }
 
-type LineCache = Vec<Option<Rc<str>>>;
+type LineCache = Vec<Option<Arc<str>>>;
 type EditHook = Rc<dyn Fn(&MeldBuffer, &BufferEdit)>;
 type ActionHook = Rc<dyn Fn(&MeldBuffer, bool)>;
 
@@ -202,12 +203,12 @@ impl MeldBuffer {
         (start, end)
     }
 
-    fn raw_line(&self, line: usize) -> Rc<str> {
+    fn raw_line(&self, line: usize) -> Arc<str> {
         let (start, end) = self.line_bounds(line);
         self.text(&start, &end, false).as_str().into()
     }
 
-    fn filtered_line(&self, line: usize) -> Rc<str> {
+    fn filtered_line(&self, line: usize) -> Arc<str> {
         let (start, end) = self.line_bounds(line);
         let text = self.text(&start, &end, false);
         self.remove_tag_by_name("dimmed", &start, &end);
@@ -221,15 +222,15 @@ impl MeldBuffer {
             self.apply_tag_by_name("dimmed", &at(from), &at(to));
         }
         // 1行単位で適用するため、改行が除去されることはない
-        remove_ranges(&text, &ranges).map_or(text.as_str().into(), Rc::from)
+        remove_ranges(&text, &ranges).map_or(text.as_str().into(), Arc::from)
     }
 
     fn cached_lines(
         &self,
         cache: &RefCell<LineCache>,
         range: Range<usize>,
-        read: impl Fn(usize) -> Rc<str>,
-    ) -> Vec<Rc<str>> {
+        read: impl Fn(usize) -> Arc<str>,
+    ) -> Vec<Arc<str>> {
         let count = self.content_lines();
         (range.start.min(count)..range.end.min(count))
             .map(|line| {
@@ -255,7 +256,7 @@ impl LineSource for RawLines {
         self.0.content_lines()
     }
 
-    fn lines(&self, range: Range<usize>) -> Vec<Rc<str>> {
+    fn lines(&self, range: Range<usize>) -> Vec<Arc<str>> {
         self.0
             .cached_lines(&self.0.imp().raw, range, |line| self.0.raw_line(line))
     }
@@ -266,7 +267,7 @@ impl LineSource for FilteredLines {
         self.0.content_lines()
     }
 
-    fn lines(&self, range: Range<usize>) -> Vec<Rc<str>> {
+    fn lines(&self, range: Range<usize>) -> Vec<Arc<str>> {
         self.0.cached_lines(&self.0.imp().filtered, range, |line| {
             self.0.filtered_line(line)
         })

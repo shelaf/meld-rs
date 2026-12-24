@@ -286,6 +286,11 @@ pub trait Doc: Any {
     /// 他のタブからこのタブへ切り替わった
     fn on_selected(&self) {}
 
+    /// 利用者による処理の停止
+    fn stop(&self) {
+        self.base().stop();
+    }
+
     fn request_close(&self) {
         self.base().close();
     }

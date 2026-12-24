@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 use std::ops::Range;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use super::merge;
 use super::myers::{DiffChunk, Tag, difference_opcodes};
@@ -13,15 +13,15 @@ use super::myers::{DiffChunk, Tag, difference_opcodes};
 /// 比較対象のテキストを行単位で参照する
 pub trait LineSource {
     fn line_count(&self) -> usize;
-    fn lines(&self, range: Range<usize>) -> Vec<Rc<str>>;
+    fn lines(&self, range: Range<usize>) -> Vec<Arc<str>>;
 }
 
-impl LineSource for Vec<Rc<str>> {
+impl LineSource for Vec<Arc<str>> {
     fn line_count(&self) -> usize {
         self.len()
     }
 
-    fn lines(&self, range: Range<usize>) -> Vec<Rc<str>> {
+    fn lines(&self, range: Range<usize>) -> Vec<Arc<str>> {
         self[range].to_vec()
     }
 }
@@ -53,8 +53,7 @@ pub struct Differ {
     pub auto_merge: bool,
     /// 自動マージで解決できなかった行
     pub unresolved: Vec<usize>,
-    /// 中央ペインとの組ごとの (中央の行, 相手の行)
-    pub syncpoints: [Vec<(usize, usize)>; 2],
+    pub syncpoints: Syncpoints,
     pub conflicts: Vec<usize>,
     num_sequences: usize,
     seqlength: [usize; 3],
@@ -102,20 +101,39 @@ fn trim_blank_lines(chunk: DiffChunk, a: &dyn LineSource, b: &dyn LineSource) ->
     Some(DiffChunk::new(tag, start_a, end_a, start_b, end_b))
 }
 
+/// 中央ペインとの組ごとの (中央の行, 相手の行)
+pub type Syncpoints = [Vec<(usize, usize)>; 2];
+
+/// 中央ペインとの組ごとの差分。長い時間を要することがあるため、別スレッドでも計算できる
+pub fn diff_all(texts: &[Vec<Arc<str>>], syncpoints: &Syncpoints) -> [Vec<DiffChunk>; 2] {
+    let mut diffs: [Vec<DiffChunk>; 2] = Default::default();
+    for (side, points) in syncpoints
+        .iter()
+        .enumerate()
+        .take(texts.len().saturating_sub(1))
+    {
+        diffs[side] = difference_opcodes(&texts[1], &texts[side * 2], points);
+    }
+    diffs
+}
+
 impl Differ {
     pub fn set_sequences(&mut self, texts: &Texts) -> ChunkChanges {
+        let lines: Vec<_> = texts
+            .iter()
+            .map(|text| text.lines(0..text.line_count()))
+            .collect();
+        self.set_diffs(diff_all(&lines, &self.syncpoints), texts)
+    }
+
+    /// diff_all の結果を反映する。texts は計算時と同じ内容であること
+    pub fn set_diffs(&mut self, diffs: [Vec<DiffChunk>; 2], texts: &Texts) -> ChunkChanges {
         assert!(texts.len() <= 3);
         self.reset(texts.len());
         for (length, text) in self.seqlength.iter_mut().zip(texts) {
             *length = text.line_count();
         }
-        if texts.len() > 1 {
-            let middle = texts[1].lines(0..self.seqlength[1]);
-            for side in 0..texts.len() - 1 {
-                let other = texts[side * 2].lines(0..self.seqlength[side * 2]);
-                self.diffs[side] = difference_opcodes(&middle, &other, &self.syncpoints[side]);
-            }
-        }
+        self.diffs = diffs;
         self.initialised = true;
         self.update_merge_cache(texts)
     }
