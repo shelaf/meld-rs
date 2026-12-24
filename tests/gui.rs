@@ -604,6 +604,29 @@ fn folder_comparison(window: &Rc<Window>, folder: &Path) {
     doc.request_close();
 }
 
+// 右のペインで更新した後も、右で選択した行だけを操作の対象とする
+fn refresh_in_right_pane(window: &Rc<Window>, folder: &Path) {
+    let (left, right) = (folder.join("refresh-l"), folder.join("refresh-r"));
+    for side in [&left, &right] {
+        fs::create_dir_all(side).unwrap();
+        fs::write(side.join("same"), "").unwrap();
+    }
+    let doc = open(window, &[&left, &right]);
+    let views = descendants::<gtk::TreeView>(&doc.root());
+    select(&views[1], "same");
+    wait_idle(&doc);
+    run(&doc, "refresh");
+    wait_idle(&doc);
+    assert!(views[1].is_focus());
+    select(&views[1], "same");
+    wait_idle(&doc);
+    run(&doc, "folder-delete");
+    wait("削除", || !right.join("same").exists());
+    assert!(left.join("same").exists());
+    wait_idle(&doc);
+    doc.request_close();
+}
+
 fn version_control(window: &Rc<Window>, folder: &Path) {
     if Command::new("git").arg("--version").output().is_err() {
         eprintln!("git がインストールされていないため省略する");
@@ -833,7 +856,7 @@ fn gui() {
     let window = Window::new(&app);
     window.window.set_default_size(1000, 700);
     window.window.present();
-    let tests: [(&str, fn(&Rc<Window>, &Path)); 14] = [
+    let tests: [(&str, fn(&Rc<Window>, &Path)); 15] = [
         ("buffer", |_, _| {
             buffer_lines();
             empty_buffer();
@@ -851,6 +874,7 @@ fn gui() {
         ("delete", last_line_deletion),
         ("zoom", font_zoom),
         ("folder", folder_comparison),
+        ("refresh", refresh_in_right_pane),
         ("vc", version_control),
         ("archive", archive_comparison),
         ("image", image_comparison),

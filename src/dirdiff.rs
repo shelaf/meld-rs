@@ -756,7 +756,6 @@ impl DirDiff {
         self.mark.take();
         self.tree.store.clear();
         self.msg_areas.iter().for_each(MsgArea::clear);
-        self.pane.set(0);
 
         let paths: Option<Vec<PathBuf>> = folders
             .iter()
