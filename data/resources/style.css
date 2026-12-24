@@ -1,4 +1,10 @@
 
+/* GtkTreeView は各セルに不透明な背景を描くため、GPU のレンダラーが下の背景を省略し、
+   分数倍率では半端な位置にある行の境目が透けて横線になる。背景は木全体の分だけで足りる */
+treeview.view.cell:not(:selected) {
+  background-color: transparent;
+}
+
 .meld-actionbar > revealer >  box {
   padding: 6px;
   border-top: none;
