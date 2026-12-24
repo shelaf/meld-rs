@@ -654,6 +654,16 @@ fn preferences_dialog(window: &Rc<Window>) {
     let settings = settings::settings();
     let dialog = preferences::dialog();
     dialog.present(Some(&window.window));
+    // タブの文字は省略されない
+    let tabs = || {
+        let mut labels = descendants::<gtk::Label>(&dialog);
+        labels.retain(|label| {
+            label.is_mapped() && label.width() > 0 && label.text() == "Folder Comparison"
+        });
+        labels
+    };
+    wait("タブの表示", || !tabs().is_empty());
+    assert!(tabs().iter().all(|label| !label.layout().is_ellipsized()));
     let rows = descendants::<adw::ComboRow>(&dialog);
     let row = |id: &str| {
         rows.iter()

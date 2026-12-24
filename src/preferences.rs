@@ -158,7 +158,34 @@ pub fn dialog() -> adw::PreferencesDialog {
         content.set_vexpand(true);
         builder.object::<gtk::Box>(id).unwrap().append(&content);
     }
-    builder.object("root").unwrap()
+    let root: adw::PreferencesDialog = builder.object("root").unwrap();
+    // 既定では幅が600以下の場合にだけタブを下部へ移すため、それより広くても文字が省略される
+    let content = root.child().unwrap();
+    let width = content.measure(gtk::Orientation::Horizontal, -1).1;
+    root.set_content_width(width.max(800));
+    if let (Some(bin), Some(bar)) = (
+        descendant::<adw::BreakpointBin>(&content),
+        descendant::<adw::ViewSwitcherBar>(&content),
+    ) {
+        let breakpoint = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            f64::from(width - 1),
+            adw::LengthUnit::Px,
+        ));
+        breakpoint.add_setter(&bar, "reveal", Some(&true.to_value()));
+        bin.add_breakpoint(breakpoint);
+    }
+    root
+}
+
+/// AdwPreferencesDialog は、内部の部品を取得する方法を提供していない
+fn descendant<T: IsA<gtk::Widget>>(widget: &gtk::Widget) -> Option<T> {
+    std::iter::successors(widget.first_child(), gtk::Widget::next_sibling).find_map(|child| {
+        child
+            .downcast()
+            .or_else(|child| descendant(&child).ok_or(()))
+            .ok()
+    })
 }
 
 fn setup_choices(builder: &gtk::Builder) {

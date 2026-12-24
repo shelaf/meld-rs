@@ -4,7 +4,6 @@
   <requires lib="libadwaita" version="1.0"/>
   <object class="AdwPreferencesDialog" id="root">
     <property name="search-enabled">True</property>
-    <property name="width-request">800</property>
     <child>
       <object class="AdwPreferencesPage">
         <property name="title" translatable="yes">Editor</property>
