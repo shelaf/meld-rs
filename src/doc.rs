@@ -70,6 +70,7 @@ pub struct Base {
     handler: RefCell<Option<EventHandler>>,
     tasks: RefCell<VecDeque<Task>>,
     runner: RefCell<Option<glib::JoinHandle<()>>>,
+    jobs: RefCell<Vec<gio::Cancellable>>,
     pub progress: RefCell<String>,
     handlers: RefCell<Vec<(glib::Object, glib::SignalHandlerId)>>,
 }
@@ -84,6 +85,7 @@ impl Default for Base {
             handler: RefCell::default(),
             tasks: RefCell::default(),
             runner: RefCell::default(),
+            jobs: RefCell::default(),
             progress: RefCell::default(),
             handlers: RefCell::default(),
         }
@@ -177,13 +179,29 @@ impl Base {
 /// 時間のかかる処理を、画面の更新を妨げずに順番に実行する
 impl Base {
     pub fn is_busy(&self) -> bool {
-        self.runner.borrow().is_some()
+        self.runner.borrow().is_some() || !self.jobs.borrow().is_empty()
+    }
+
+    /// 順番を待たずに別スレッドで実行する処理を登録する。完了時に finish_job を呼び出す
+    pub fn start_job(&self) -> gio::Cancellable {
+        let job = gio::Cancellable::new();
+        self.jobs.borrow_mut().push(job.clone());
+        self.emit(Event::Busy);
+        job
+    }
+
+    pub fn finish_job(&self, job: &gio::Cancellable) {
+        self.jobs.borrow_mut().retain(|other| other != job);
+        self.emit(Event::Busy);
     }
 
     pub fn stop(&self) {
         self.tasks.borrow_mut().clear();
         if let Some(runner) = self.runner.take() {
             runner.abort();
+        }
+        for job in self.jobs.take() {
+            job.cancel();
         }
         self.progress.take();
         self.emit(Event::Busy);
@@ -205,7 +223,7 @@ pub fn task_priority() -> glib::Priority {
 pub fn add_task<D: Doc + 'static>(doc: &Rc<D>, task: impl Future<Output = ()> + 'static) {
     let base = doc.base();
     base.tasks.borrow_mut().push_back(Box::pin(task));
-    if base.is_busy() {
+    if base.runner.borrow().is_some() {
         return;
     }
     let weak = Rc::downgrade(doc);

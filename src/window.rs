@@ -302,19 +302,25 @@ impl Window {
 
     fn update_busy(&self) {
         let doc = self.current();
-        let busy = doc.as_ref().is_some_and(|doc| doc.base().is_busy());
-        let progress = doc
+        self.stop
+            .set_enabled(doc.as_ref().is_some_and(|doc| doc.base().is_busy()));
+        // 選択中のタブを優先し、他のタブの処理も表示する
+        let docs = self.docs.borrow();
+        let others = docs.values().map(|tab| &tab.doc);
+        let running: Vec<_> = doc
+            .iter()
+            .chain(others)
+            .filter(|doc| doc.base().is_busy())
+            .collect();
+        let busy = !running.is_empty();
+        let progress = running
+            .iter()
             .map(|doc| doc.base().progress.borrow().clone())
-            .unwrap_or_default();
+            .find(|text| !text.is_empty());
         let spinner: gtk::Spinner = self.object("spinner");
         spinner.set_visible(busy);
         spinner.set_spinning(busy);
-        spinner.set_tooltip_text(
-            Some(&progress)
-                .filter(|text| !text.is_empty())
-                .map(|s| &**s),
-        );
-        self.stop.set_enabled(busy);
+        spinner.set_tooltip_text(progress.as_deref());
     }
 
     fn append(self: &Rc<Self>, doc: Rc<dyn Doc>, focus: bool) {
@@ -354,10 +360,6 @@ impl Window {
     }
 
     fn on_event(self: &Rc<Self>, doc: &Rc<dyn Doc>, event: Event) {
-        let is_current = || {
-            self.current()
-                .is_some_and(|current| Rc::ptr_eq(&current, doc))
-        };
         match event {
             Event::Closed => self.on_closed(doc),
             Event::CreateDiff(files, options) => {
@@ -385,8 +387,7 @@ impl Window {
             Event::StateChanged(State::Closing) => self.closing.set(false),
             Event::StateChanged(_) => {}
             Event::TitleChanged => self.update_title(doc),
-            Event::Busy if is_current() => self.update_busy(),
-            Event::Busy => {}
+            Event::Busy => self.update_busy(),
         }
     }
 

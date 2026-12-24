@@ -417,6 +417,54 @@ fn loading_while_measuring(window: &Rc<Window>, folder: &Path) {
     doc.request_close();
 }
 
+// 他のタブの処理や、行内の比較が続いている間も、処理中の表示を維持する
+fn busy_indicator(window: &Rc<Window>, folder: &Path) {
+    let spinner = descendants::<gtk::Spinner>(&window.window).remove(0);
+    let can_stop = || window.window.is_action_enabled("stop");
+    let paths = ["indicator-l", "indicator-r"].map(|name| folder.join(name));
+    for (path, seed) in paths.iter().zip([7, 11]) {
+        let line = |i: usize| format!("{}\n", (i * i * seed) % 9973);
+        fs::write(path, (0..800).map(line).collect::<String>()).unwrap();
+    }
+
+    let other = open(window, &[&paths[0], &paths[0]]);
+    let job = other.base().start_job();
+    assert!(spinner.is_visible() && can_stop());
+    let doc = open(window, &[&paths[0], &paths[0]]);
+    assert!(spinner.is_visible() && !can_stop());
+    other.base().finish_job(&job);
+    assert!(!spinner.is_visible());
+    doc.request_close();
+    other.request_close();
+
+    for stop in [false, true] {
+        let files = paths
+            .iter()
+            .map(|path| Some(gio::File::for_path(path)))
+            .collect();
+        let doc = glib::MainContext::default()
+            .block_on(window.open(files, DiffOptions::default(), true))
+            .unwrap()
+            .unwrap();
+        wait("読み込み", || editor(&doc.root(), 1).is_some());
+        let buffer = editor(&doc.root(), 1).unwrap().buffer();
+        let tag = buffer.tag_table().lookup("inline").unwrap();
+        let is_highlighted = || {
+            let mut iter = buffer.start_iter();
+            iter.has_tag(&tag) || iter.forward_to_tag_toggle(Some(&tag))
+        };
+        assert!(!is_highlighted() && spinner.is_visible() && can_stop());
+        if stop {
+            gio::prelude::ActionGroupExt::activate_action(&window.window, "stop", None);
+            assert!(!spinner.is_visible() && !can_stop());
+        }
+        wait_idle(&doc);
+        assert!(!spinner.is_visible());
+        assert_eq!(is_highlighted(), !stop);
+        doc.request_close();
+    }
+}
+
 // 改行の種類によらず、最終行の削除と同時に直前の改行も削除される
 fn last_line_deletion(window: &Rc<Window>, folder: &Path) {
     for (text, expected) in [
@@ -739,7 +787,7 @@ fn gui() {
     let window = Window::new(&app);
     window.window.set_default_size(1000, 700);
     window.window.present();
-    let tests: [(&str, fn(&Rc<Window>, &Path)); 12] = [
+    let tests: [(&str, fn(&Rc<Window>, &Path)); 13] = [
         ("buffer", |_, _| {
             buffer_lines();
             empty_buffer();
@@ -752,6 +800,7 @@ fn gui() {
         ("swap", swap_with_empty_pane),
         ("missing", missing_file),
         ("busy", loading_while_measuring),
+        ("indicator", busy_indicator),
         ("delete", last_line_deletion),
         ("zoom", font_zoom),
         ("folder", folder_comparison),

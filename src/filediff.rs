@@ -1666,23 +1666,30 @@ impl FileDiff {
             return;
         }
         let this = self.this.clone();
+        let job = self.base.start_job();
         glib::spawn_future_local(async move {
             for highlight in highlights {
-                let texts = highlight
-                    .texts
-                    .each_ref()
-                    .map(|text| text.chars().collect::<Vec<_>>());
-                let matches =
-                    gio::spawn_blocking(move || inline_opcodes(&texts[0], &texts[1])).await;
-                let Some(diff) = this.upgrade() else { return };
-                if let Ok(matches) = matches {
-                    diff.apply_highlight(highlight, matches);
+                let mut matches = None;
+                if !job.is_cancelled() {
+                    let texts = highlight
+                        .texts
+                        .each_ref()
+                        .map(|text| text.chars().collect::<Vec<_>>());
+                    matches = gio::spawn_blocking(move || inline_opcodes(&texts[0], &texts[1]))
+                        .await
+                        .ok();
                 }
+                let Some(diff) = this.upgrade() else { return };
+                diff.apply_highlight(highlight, matches.filter(|_| !job.is_cancelled()));
+            }
+            if let Some(diff) = this.upgrade() {
+                diff.base.finish_job(&job);
             }
         });
     }
 
-    fn apply_highlight(&self, highlight: Highlight, matches: Vec<DiffChunk>) {
+    /// matches が None の場合は、比較用のマークの削除だけを行う
+    fn apply_highlight(&self, highlight: Highlight, matches: Option<Vec<DiffChunk>>) {
         let Highlight {
             other,
             chunk,
@@ -1698,6 +1705,7 @@ impl FileDiff {
             buffers[i].delete_mark(end);
             bounds
         });
+        let Some(matches) = matches else { return };
         // 比較中に編集された場合は、新しい内容での比較が別に行われる
         let unchanged = (0..2).all(|i| {
             let (start, end) = &bounds[i];
