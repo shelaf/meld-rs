@@ -1,0 +1,613 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// GTK は1つのスレッドからしか使用できないため、画面が必要なテストは1つの関数から順に実行する
+
+// フォルダ比較などの一覧は gtk::TreeView を使用している
+#![allow(deprecated)]
+
+use std::cell::Cell;
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use adw::prelude::*;
+use fancy_regex::Regex;
+use gtk::{gio, glib};
+use meld::app::ACCELERATORS;
+use meld::buffer::{FilteredLines, MeldBuffer, RawLines};
+use meld::doc::{DiffOptions, Doc};
+use meld::filediff::FileDiff;
+use meld::filters::FilterType;
+use meld::matchers::differ::LineSource;
+use meld::window::Window;
+use meld::{archive, config, preferences, settings, style, widgets};
+
+fn lines(source: &impl LineSource, start: usize, end: usize) -> Vec<String> {
+    source
+        .lines(start..end)
+        .iter()
+        .map(|line| line.to_string())
+        .collect()
+}
+
+// 範囲外を含む行の取得と、挿入・削除後のキャッシュの整合
+fn buffer_lines() {
+    let buffer = MeldBuffer::default();
+    buffer.set_text(
+        &(0..=10)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+    let raw = RawLines(buffer.clone());
+    assert_eq!(lines(&raw, 0, 2), ["0", "1"]);
+    assert_eq!(lines(&raw, 9, 9999), ["9", "10"]);
+    assert!(lines(&raw, 11, 12).is_empty());
+
+    buffer.insert(&mut buffer.iter_at_line_or_eof(5), "hey\nthings");
+    assert_eq!(lines(&raw, 4, 8), ["4", "hey", "things5", "6"]);
+    buffer.delete(
+        &mut buffer.iter_at_line_or_eof(5),
+        &mut buffer.iter_at_line_or_eof(7),
+    );
+    assert_eq!(lines(&raw, 4, 7), ["4", "6", "7"]);
+    assert_eq!(raw.line_count(), lines(&raw, 0, usize::MAX).len());
+}
+
+// 改行コードの種類によらず、行の内容に改行を含めない
+fn buffer_newlines() {
+    let buffer = MeldBuffer::default();
+    buffer.set_text("a\r\nb\rc\nd");
+    assert_eq!(lines(&RawLines(buffer), 0, 9), ["a", "b", "c", "d"]);
+}
+
+// フィルタの一致部分を除去し、除去した範囲を淡色で表示する
+fn buffer_filters() {
+    let buffer = MeldBuffer::default();
+    buffer.set_text("あx # y\nz");
+    buffer.set_filters(vec![Regex::new("(?m)#.*").unwrap()]);
+    assert_eq!(lines(&FilteredLines(buffer.clone()), 0, 9), ["あx ", "z"]);
+    assert_eq!(lines(&RawLines(buffer.clone()), 0, 1), ["あx # y"]);
+    let tag = buffer.tag_table().lookup("dimmed").unwrap();
+    let dimmed: String = (0..8)
+        .map(|i| {
+            if buffer.iter_at_offset(i).has_tag(&tag) {
+                '#'
+            } else {
+                '.'
+            }
+        })
+        .collect();
+    assert_eq!(dimmed, "...###..");
+}
+
+// 同梱の配色から、透過色を含むすべての色を取得できる
+fn theme_colors() {
+    for scheme in [
+        "meld-base",
+        "meld-dark",
+        "classic",
+        "Adwaita",
+        "存在しない配色",
+    ] {
+        style::load_scheme(scheme);
+    }
+    style::load_scheme("meld-base");
+    assert_eq!(style::theme().current_line.alpha(), 0.25);
+}
+
+/// 条件が成立するまで、画面の処理を進める
+#[track_caller]
+fn wait(what: &str, mut is_done: impl FnMut() -> bool) {
+    let context = glib::MainContext::default();
+    let start = Instant::now();
+    while !is_done() {
+        assert!(start.elapsed() < Duration::from_secs(5), "時間切れ: {what}");
+        if !context.iteration(false) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
+#[track_caller]
+fn wait_idle(doc: &Rc<dyn Doc>) {
+    let context = glib::MainContext::default();
+    wait("処理の完了", || !doc.base().is_busy());
+    // 処理の完了後に予約された処理も実行する
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(200) || doc.base().is_busy() {
+        context.iteration(false);
+    }
+}
+
+fn descendants<T: IsA<gtk::Widget>>(root: &impl IsA<gtk::Widget>) -> Vec<T> {
+    let mut found = Vec::new();
+    let mut child = root.first_child();
+    while let Some(widget) = child {
+        found.extend(widget.downcast_ref::<T>().cloned());
+        found.extend(descendants(&widget));
+        child = widget.next_sibling();
+    }
+    found
+}
+
+/// 読み込みが完了し、編集できる状態になったペイン
+fn editor(root: &gtk::Widget, pane: usize) -> Option<sourceview5::View> {
+    let views = descendants::<sourceview5::View>(root);
+    let id = format!("textview{pane}");
+    let is_pane = |view: &sourceview5::View| view.buildable_id().is_some_and(|name| name == id);
+    views
+        .into_iter()
+        .find(|view| is_pane(view) && view.is_sensitive())
+}
+
+#[track_caller]
+fn click(root: &impl IsA<gtk::Widget>, label: &str) {
+    let buttons = descendants::<gtk::Button>(root);
+    let button = buttons
+        .iter()
+        .find(|button| button.label().is_some_and(|text| text == label));
+    button
+        .unwrap_or_else(|| panic!("ボタンがない: {label}"))
+        .emit_clicked();
+}
+
+#[track_caller]
+fn run(doc: &Rc<dyn Doc>, action: &str) {
+    assert!(
+        doc.base().actions.is_action_enabled(action),
+        "無効な操作: {action}"
+    );
+    doc.base().actions.activate_action(action, None);
+}
+
+#[track_caller]
+fn open(window: &Rc<Window>, paths: &[&Path]) -> Rc<dyn Doc> {
+    let files = paths
+        .iter()
+        .map(|path| Some(gio::File::for_path(path)))
+        .collect();
+    let opened = window.open(files, DiffOptions::default(), true);
+    let doc = glib::MainContext::default()
+        .block_on(opened)
+        .unwrap()
+        .unwrap();
+    wait_idle(&doc);
+    doc
+}
+
+#[track_caller]
+fn dialog(window: &Rc<Window>) -> adw::Dialog {
+    wait("ダイアログの表示", || {
+        window.window.visible_dialog().is_some()
+    });
+    window.window.visible_dialog().unwrap()
+}
+
+/// 名前の列に表示される文字列で行を選択する
+#[track_caller]
+fn select(view: &gtk::TreeView, name: &str) {
+    view.expand_all();
+    let mut found = None;
+    let model = view.model().unwrap();
+    let column = view.column(0).unwrap();
+    model.foreach(|model, path, iter| {
+        column.cell_set_cell_data(model, iter, false, false);
+        let mut texts = column
+            .cells()
+            .into_iter()
+            .filter_map(|cell| cell.downcast().ok());
+        let is_match = |cell: gtk::CellRendererText| cell.text().is_some_and(|text| text == name);
+        if texts.any(is_match) {
+            found = Some(path.clone());
+        }
+        found.is_some()
+    });
+    let path = found.unwrap_or_else(|| panic!("行がない: {name}"));
+    view.grab_focus();
+    TreeViewExt::set_cursor(view, &path, None, false);
+}
+
+fn sh(folder: &Path, script: &str) -> String {
+    let output = Command::new("sh")
+        .args(["-c", script])
+        .current_dir(folder)
+        .output()
+        .unwrap();
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn file_comparison(window: &Rc<Window>, folder: &Path) {
+    let (left, right) = (folder.join("left.txt"), folder.join("right.txt"));
+    fs::write(&left, "a\nb\nc\nd\ne\n").unwrap();
+    fs::write(&right, "a\nB\nc\nd\n").unwrap();
+    let doc = open(window, &[&left, &right]);
+    let any: Rc<dyn std::any::Any> = doc.clone();
+    let diff = any.downcast::<FileDiff>().unwrap();
+    // 末尾の改行は GtkSourceView が暗黙に扱うため、画面上の内容には含まれない
+    let text = |pane: usize| diff.contents()[pane].1.to_string();
+    assert_eq!(
+        (text(0), text(1)),
+        ("a\nb\nc\nd\ne".into(), "a\nB\nc\nd".into())
+    );
+
+    let editors = [0, 1].map(|pane| editor(&doc.root(), pane).unwrap());
+    editors[0].grab_focus();
+    wait_idle(&doc);
+    run(&doc, "next-change");
+    wait_idle(&doc);
+    run(&doc, "file-push-right");
+    assert_eq!(text(1), "a\nb\nc\nd");
+    run(&doc, "undo");
+    assert_eq!(text(1), "a\nB\nc\nd");
+    run(&doc, "redo");
+    assert_eq!(text(1), "a\nb\nc\nd");
+    run(&doc, "save-all");
+    wait("保存", || {
+        fs::read_to_string(&right).unwrap() == "a\nb\nc\nd\n"
+    });
+    wait_idle(&doc);
+
+    // 未保存の変更がある場合は確認を表示し、取り消すとタブを閉じない
+    let buffer = editors[1].buffer();
+    buffer.insert(&mut buffer.start_iter(), "new\n");
+    wait_idle(&doc);
+    let is_closed = Rc::new(Cell::new(false));
+    window.on_tab_closed(&doc, {
+        let is_closed = is_closed.clone();
+        move || is_closed.set(true)
+    });
+    doc.request_close();
+    let confirm = dialog(window);
+    click(&confirm, "_Cancel");
+    wait("確認を閉じる", || {
+        window.window.visible_dialog().is_none()
+    });
+    wait_idle(&doc);
+    assert!(!is_closed.get());
+    doc.request_close();
+    click(&dialog(window), "_Discard");
+    wait("タブを閉じる", || is_closed.get());
+    assert_eq!(fs::read_to_string(&right).unwrap(), "a\nb\nc\nd\n");
+}
+
+// 改行の種類によらず、最終行の削除と同時に直前の改行も削除される
+fn last_line_deletion(window: &Rc<Window>, folder: &Path) {
+    for (text, expected) in [
+        ("ree\r\neee", "ree"),
+        ("ree\neee", "ree"),
+        ("ree\reee", "ree"),
+        ("ree\r\neee\nqqq", "ree\r\neee"),
+    ] {
+        let paths = [folder.join("long"), folder.join("short")];
+        fs::write(&paths[0], text).unwrap();
+        fs::write(&paths[1], expected).unwrap();
+        let doc = open(window, &[&paths[0], &paths[1]]);
+        let view = editor(&doc.root(), 0).unwrap();
+        view.grab_focus();
+        wait_idle(&doc);
+        run(&doc, "next-change");
+        wait_idle(&doc);
+        run(&doc, "file-delete");
+        let buffer = view.buffer();
+        let found = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
+        assert_eq!(found, expected, "{text:?}");
+        run(&doc, "undo");
+        doc.request_close();
+    }
+}
+
+fn font_zoom(window: &Rc<Window>, folder: &Path) {
+    let path = folder.join("zoom");
+    fs::write(&path, "a\n").unwrap();
+    let doc = open(window, &[&path, &path]);
+    let view = editor(&doc.root(), 0).unwrap();
+    let size = || {
+        wait_idle(&doc);
+        view.pango_context().font_description().unwrap().size()
+    };
+    let original = size();
+    run(&doc, "zoom-in");
+    run(&doc, "zoom-in");
+    let larger = size();
+    assert!(larger > original);
+    run(&doc, "zoom-out");
+    assert!((original..larger).contains(&size()));
+    run(&doc, "zoom-reset");
+    assert_eq!(size(), original);
+    doc.request_close();
+}
+
+// 異なる種類の画面で使用する操作を除き、キーの割り当ては重複しない
+fn accelerators() {
+    let shared = ["<Alt>Left", "<Alt>Right", "F9"].map(|key| gtk::accelerator_parse(key).unwrap());
+    let mut known = Vec::new();
+    for key in ACCELERATORS.iter().flat_map(|(_, keys)| *keys) {
+        let parsed = gtk::accelerator_parse(*key).unwrap();
+        assert!(
+            shared.contains(&parsed) || !known.contains(&parsed),
+            "{key}"
+        );
+        known.push(parsed);
+    }
+}
+
+fn folder_comparison(window: &Rc<Window>, folder: &Path) {
+    let (left, right) = (folder.join("l"), folder.join("r"));
+    fs::create_dir_all(left.join("sub")).unwrap();
+    fs::create_dir_all(&right).unwrap();
+    fs::write(left.join("sub/only.txt"), "only\n").unwrap();
+    fs::write(left.join("both.txt"), "left\n").unwrap();
+    fs::write(right.join("both.txt"), "right side\n").unwrap();
+    let doc = open(window, &[&left, &right]);
+    let views = descendants::<gtk::TreeView>(&doc.root());
+
+    select(&views[0], "sub");
+    wait_idle(&doc);
+    run(&doc, "folder-copy-right");
+    wait("フォルダの複製", || {
+        right.join("sub/only.txt").exists()
+    });
+    wait_idle(&doc);
+    select(&views[0], "both.txt");
+    wait_idle(&doc);
+    run(&doc, "folder-copy-right");
+    wait("ファイルの上書き", || {
+        fs::read(right.join("both.txt")).unwrap() == b"left\n"
+    });
+    wait_idle(&doc);
+    // 既存のフォルダに複製する場合は確認を表示する
+    fs::write(right.join("sub/only.txt"), "changed\n").unwrap();
+    select(&views[0], "sub");
+    wait_idle(&doc);
+    run(&doc, "folder-copy-right");
+    click(&dialog(window), "_Replace");
+    wait("フォルダの上書き", || {
+        fs::read(right.join("sub/only.txt")).unwrap() == b"only\n"
+    });
+    wait_idle(&doc);
+    doc.request_close();
+}
+
+fn version_control(window: &Rc<Window>, folder: &Path) {
+    if Command::new("git").arg("--version").output().is_err() {
+        eprintln!("git がインストールされていないため省略する");
+        return;
+    }
+    let repo = folder.join("repo");
+    fs::create_dir(&repo).unwrap();
+    sh(
+        &repo,
+        "git init -q -b main . && git config user.name t && git config user.email t@example.com",
+    );
+    fs::write(repo.join("f.txt"), "a\nb\nc\n").unwrap();
+    sh(
+        &repo,
+        "git add -A; git commit -qm base; git checkout -qb other",
+    );
+    fs::write(repo.join("f.txt"), "a\nremote\nc\n").unwrap();
+    sh(&repo, "git commit -qam other; git checkout -q main");
+    fs::write(repo.join("f.txt"), "a\nlocal\nc\n").unwrap();
+    fs::write(repo.join("new.txt"), "new\n").unwrap();
+    sh(&repo, "git commit -qam main");
+
+    let doc = open(window, &[&repo]);
+    let view = descendants::<gtk::TreeView>(&doc.root()).remove(0);
+    doc.base()
+        .actions
+        .change_action_state("vc-status-unknown", &true.to_variant());
+    wait_idle(&doc);
+    select(&view, "new.txt");
+    run(&doc, "vc-add");
+    wait_idle(&doc);
+    assert_eq!(sh(&repo, "git status --short"), "A  new.txt\n");
+    select(&view, "new.txt");
+    run(&doc, "vc-commit");
+    let commit = dialog(window);
+    let message = descendants::<sourceview5::View>(&commit).remove(0);
+    message.buffer().set_text("メッセージ\n\n本文");
+    click(&commit, "Co_mmit");
+    wait_idle(&doc);
+    assert_eq!(
+        sh(&repo, "git log -1 --format=%B"),
+        "メッセージ\n\n本文\n\n"
+    );
+    assert_eq!(sh(&repo, "git status --short"), "");
+
+    // 競合を編集して保存し、タブを閉じるときに解決済みとする
+    sh(&repo, "git merge other");
+    run(&doc, "refresh");
+    wait_idle(&doc);
+    select(&view, "f.txt");
+    run(&doc, "compare");
+    wait_idle(&doc);
+    let tabs = descendants::<adw::TabView>(&window.window).remove(0);
+    wait("比較のタブ", || {
+        tabs.selected_page()
+            .is_some_and(|page| page.child() != doc.root())
+    });
+    let merge = tabs.selected_page().unwrap();
+    assert!(merge.title().starts_with("f.txt"), "{}", merge.title());
+    wait("読み込み", || editor(&merge.child(), 1).is_some());
+    let buffer = editor(&merge.child(), 1).unwrap().buffer();
+    let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
+    assert_eq!(text, "a\n==== BASE ====\nb\n==== BASE ====\nc");
+    buffer.set_text("a\nresolved\nc");
+    WidgetExt::activate_action(&merge.child(), "view.save-all", None).unwrap();
+    wait("保存", || {
+        fs::read(repo.join("f.txt")).unwrap() == b"a\nresolved\nc\n"
+    });
+    wait_idle(&doc);
+    tabs.close_page(&merge);
+    click(&dialog(window), "Mark _Resolved");
+    wait("解決の記録", || {
+        sh(&repo, "git status --short") == "M  f.txt\n"
+    });
+    wait_idle(&doc);
+    doc.request_close();
+}
+
+fn archive_comparison(window: &Rc<Window>, folder: &Path) {
+    if Command::new("bsdtar").arg("--version").output().is_err() {
+        eprintln!("bsdtar がインストールされていないため省略する");
+        return;
+    }
+    let [left, right] = ["left.tar.gz", "right.zip"].map(|name| {
+        let source = folder.join(format!("source-{name}"));
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("f.txt"), name).unwrap();
+        let archive = folder.join(name);
+        let create = Command::new("bsdtar")
+            .args(["-c", "-a", "-f"])
+            .arg(&archive)
+            .arg("-C")
+            .arg(&source)
+            .arg("f.txt")
+            .status();
+        assert!(create.unwrap().success());
+        archive
+    });
+    let doc = open(window, &[&left, &right]);
+    let (_, folders) = doc.comparison().unwrap();
+    // 展開先ではなく、アーカイブの名前を表示する
+    assert_eq!(*doc.base().title.borrow(), "left.tar.gz : right.zip");
+    let views = descendants::<gtk::TreeView>(&doc.root());
+    select(&views[0], "f.txt");
+    wait_idle(&doc);
+    run(&doc, "folder-compare");
+    let tabs = descendants::<adw::TabView>(&window.window).remove(0);
+    let is_text = |page: adw::TabPage| editor(&page.child(), 1).is_some();
+    wait("ファイルの比較", || {
+        tabs.selected_page().is_some_and(is_text)
+    });
+    let page = tabs.selected_page().unwrap();
+    let view = editor(&page.child(), 0).unwrap();
+    let buffer = view.buffer();
+    let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
+    assert_eq!(text, "left.tar.gz");
+    // 展開したファイルは終了時に削除されるため、編集できない
+    assert!(!view.is_editable());
+    tabs.close_page(&page);
+    doc.request_close();
+    archive::remove_extracted();
+    assert!(
+        folders
+            .iter()
+            .all(|folder| !folder.query_exists(gio::Cancellable::NONE))
+    );
+}
+
+fn image_comparison(window: &Rc<Window>, folder: &Path) {
+    let image = gtk::gdk_pixbuf::Pixbuf::new(gtk::gdk_pixbuf::Colorspace::Rgb, false, 8, 4, 4);
+    let path = folder.join("image.png");
+    image.unwrap().savev(&path, "png", &[]).unwrap();
+    let doc = open(window, &[&path, &path]);
+    let pictures = descendants::<gtk::Picture>(&doc.root());
+    assert_eq!(
+        pictures
+            .iter()
+            .filter(|picture| picture.paintable().is_some())
+            .count(),
+        2
+    );
+    doc.request_close();
+}
+
+fn preferences_dialog(window: &Rc<Window>) {
+    let settings = settings::settings();
+    let dialog = preferences::dialog();
+    dialog.present(Some(&window.window));
+    let rows = descendants::<adw::ComboRow>(&dialog);
+    let row = |id: &str| {
+        rows.iter()
+            .find(|row| row.buildable_id().is_some_and(|name| name == id))
+    };
+    if let Some(row) = row("text_wrapping_combo_row") {
+        row.set_selected(1);
+        assert_eq!(settings.string("wrap-mode"), "word");
+    }
+    let count = || settings.value("text-filters").n_children();
+    let before = count();
+    let list = preferences::filter_list("text-filters", FilterType::Regex);
+    let buttons = descendants::<gtk::Button>(&list);
+    let button = |id: &str| {
+        buttons
+            .iter()
+            .find(|b| b.buildable_id().is_some_and(|name| name == id))
+            .unwrap()
+    };
+    button("add").emit_clicked();
+    assert_eq!(count(), before + 1);
+    let view = descendants::<gtk::TreeView>(&list).remove(0);
+    let path = gtk::TreePath::from_indices(&[before as i32]);
+    view.selection().select_path(&path);
+    assert!(!button("move_down").is_sensitive());
+    button("move_up").emit_clicked();
+    let label = |index: usize| {
+        settings
+            .value("text-filters")
+            .child_value(index)
+            .child_value(0)
+    };
+    assert_eq!(label(before - 1).str(), Some("label"));
+    button("remove").emit_clicked();
+    assert_eq!(count(), before);
+    assert_ne!(label(before - 1).str(), Some("label"));
+    dialog.force_close();
+    settings.reset("wrap-mode");
+}
+
+#[test]
+fn gui() {
+    let folder = std::env::temp_dir().join(format!("meld-gui-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    // SAFETY: 他のスレッドが環境変数を参照する前に設定する。利用者の設定とデータは変更しない
+    unsafe {
+        std::env::set_var("GSETTINGS_BACKEND", "memory");
+        std::env::set_var("LANGUAGE", "C");
+        for name in ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"] {
+            std::env::set_var(name, folder.join(name));
+        }
+    }
+    config::init().unwrap();
+    adw::init().unwrap();
+    sourceview5::init();
+    settings::init();
+    let display = gtk::gdk::Display::default().unwrap();
+    println!("backend: {}", display.type_());
+    style::init_font_css(&display);
+    let flags = gio::ApplicationFlags::NON_UNIQUE;
+    let app = adw::Application::new(Some("org.gnome.Meld.Test"), flags);
+    app.register(gio::Cancellable::NONE).unwrap();
+    widgets::init();
+    let window = Window::new(&app);
+    window.window.set_default_size(1000, 700);
+    window.window.present();
+    let tests: [(&str, fn(&Rc<Window>, &Path)); 9] = [
+        ("buffer", |_, _| {
+            buffer_lines();
+            buffer_newlines();
+            buffer_filters();
+            theme_colors();
+            accelerators();
+        }),
+        ("file", file_comparison),
+        ("delete", last_line_deletion),
+        ("zoom", font_zoom),
+        ("folder", folder_comparison),
+        ("vc", version_control),
+        ("archive", archive_comparison),
+        ("image", image_comparison),
+        ("preferences", |window, _| preferences_dialog(window)),
+    ];
+    // 別々のプロセスで並列に実行できるように、環境変数で項目を選択する
+    let only = std::env::var("MELD_GUI_TEST").ok();
+    for (name, test) in tests {
+        if only.as_ref().is_none_or(|only| only == name) {
+            test(&window, &folder);
+            println!("{name}: ok");
+        }
+    }
+    fs::remove_dir_all(&folder).unwrap();
+}

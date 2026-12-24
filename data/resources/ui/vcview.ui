@@ -1,0 +1,276 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<interface>
+  <requires lib="gtk" version="4.0"/>
+  <object class="GtkBox" id="root">
+    <property name="orientation">vertical</property>
+    <child>
+      <object class="GtkActionBar" id="file_toolbar">
+        <child>
+          <object class="GtkButton">
+            <property name="action_name">view.vc-commit</property>
+            <property name="tooltip_text" translatable="yes">Commit changes to version control</property>
+            <child>
+              <object class="GtkLabel">
+                <property name="label" translatable="yes">Commit…</property>
+              </object>
+            </child>
+          </object>
+        </child>
+        <child>
+          <object class="GtkBox">
+            <property name="homogeneous">True</property>
+            <style>
+              <class name="linked"/>
+            </style>
+            <child>
+              <object class="GtkButton">
+                <property name="action_name">view.vc-update</property>
+                <property name="tooltip_text" translatable="yes">Pull remote changes to the local repository</property>
+                <child>
+                  <object class="GtkImage">
+                    <property name="icon-name">vc-pull-symbolic</property>
+                  </object>
+                </child>
+              </object>
+            </child>
+            <child>
+              <object class="GtkButton">
+                <property name="action_name">view.vc-push</property>
+                <property name="tooltip_text" translatable="yes">Push local changes to remote</property>
+                <child>
+                  <object class="GtkImage">
+                    <property name="icon-name">vc-push-symbolic</property>
+                  </object>
+                </child>
+              </object>
+            </child>
+          </object>
+        </child>
+        <child>
+          <object class="GtkBox">
+            <property name="homogeneous">True</property>
+            <style>
+              <class name="linked"/>
+            </style>
+            <child>
+              <object class="GtkButton">
+                <property name="action_name">view.vc-add</property>
+                <property name="tooltip_text" translatable="yes">Add to version control</property>
+                <child>
+                  <object class="GtkImage">
+                    <property name="icon-name">list-add-symbolic</property>
+                  </object>
+                </child>
+              </object>
+            </child>
+            <child>
+              <object class="GtkButton">
+                <property name="action_name">view.vc-unstage</property>
+                <property name="tooltip_text" translatable="yes">Remove staged changes</property>
+                <child>
+                  <object class="GtkImage">
+                    <property name="icon-name">edit-undo-symbolic</property>
+                  </object>
+                </child>
+              </object>
+            </child>
+            <child>
+              <object class="GtkButton">
+                <property name="action_name">view.vc-remove</property>
+                <property name="tooltip_text" translatable="yes">Remove from version control</property>
+                <child>
+                  <object class="GtkImage">
+                    <property name="icon-name">list-remove-symbolic</property>
+                  </object>
+                </child>
+              </object>
+            </child>
+            <child>
+              <object class="GtkButton">
+                <property name="action_name">view.vc-revert</property>
+                <property name="tooltip_text" translatable="yes">Revert working copy to original state</property>
+                <child>
+                  <object class="GtkImage">
+                    <property name="icon-name">document-revert-symbolic</property>
+                  </object>
+                </child>
+              </object>
+            </child>
+            <child>
+              <object class="GtkButton">
+                <property name="action_name">view.vc-resolve</property>
+                <property name="tooltip_text" translatable="yes">Mark as resolved in version control</property>
+                <child>
+                  <object class="GtkImage">
+                    <property name="icon-name">emblem-ok-symbolic</property>
+                  </object>
+                </child>
+              </object>
+            </child>
+          </object>
+        </child>
+        <child type="center">
+          <object class="GtkBox">
+            <style>
+              <class name="linked"/>
+            </style>
+            <child>
+              <object class="MeldFileButton" id="file_open_button0">
+                <property name="visible">True</property>
+                <property name="pane">0</property>
+                <property name="folder">True</property>
+                <property name="dialog_label" translatable="yes">Select Folder</property>
+                <property name="tooltip_text" translatable="yes">Open version controlled folder in this pane</property>
+              </object>
+            </child>
+            <child>
+              <object class="PathLabel" id="filelabel">
+                <property name="visible">True</property>
+                <property name="empty-label" translatable="yes">Unknown folder</property>
+              </object>
+            </child>
+          </object>
+        </child>
+        <child type="end">
+          <object class="GtkComboBox" id="combobox_vcs">
+            <property name="model">liststore_vcs</property>
+            <property name="popup_fixed_width">False</property>
+            <child>
+              <object class="GtkCellRendererText">
+                <property name="ellipsize">end</property>
+                <property name="width-chars">12</property>
+                <property name="max-width-chars">30</property>
+              </object>
+              <attributes>
+                <attribute name="text">0</attribute>
+                <attribute name="sensitive">1</attribute>
+              </attributes>
+            </child>
+          </object>
+        </child>
+        <style>
+          <class name="meld-actionbar"/>
+        </style>
+      </object>
+    </child>
+    <child>
+      <object class="MsgAreaController" id="msgarea_mgr">
+        <property name="visible">True</property>
+      </object>
+    </child>
+    <child>
+      <object class="GtkPaned" id="vc_console_vpaned">
+        <property name="vexpand">1</property>
+        <property name="shrink-end-child">0</property>
+        <property name="shrink-start-child">0</property>
+        <property name="focusable">1</property>
+        <property name="orientation">vertical</property>
+        <property name="position">250</property>
+        <property name="start-child">
+          <object class="GtkScrolledWindow" id="scrolledwindow">
+            <property name="focusable">1</property>
+            <property name="child">
+              <object class="MeldTreeView" id="treeview">
+                <property name="focusable">1</property>
+                <property name="context-menu-model">vcview-context-menu</property>
+                <child internal-child="selection">
+                  <object class="GtkTreeSelection" id="treeview-selection">
+                    <property name="mode">multiple</property>
+                  </object>
+                </child>
+              </object>
+            </property>
+          </object>
+        </property>
+        <property name="end-child">
+          <object class="GtkBox" id="console_vbox">
+            <property name="margin-start">6</property>
+            <property name="margin-end">6</property>
+            <property name="orientation">vertical</property>
+            <child>
+              <object class="GtkLabel" id="label5">
+                <property name="xalign">0</property>
+                <property name="label" translatable="yes">Console output</property>
+                <attributes>
+                  <attribute name="weight" value="bold"></attribute>
+                </attributes>
+              </object>
+            </child>
+            <child>
+              <object class="GtkScrolledWindow" id="console_scrolledwindow">
+                <property name="vexpand">1</property>
+                <property name="focusable">1</property>
+                <property name="has-frame">1</property>
+                <property name="child">
+                  <object class="GtkTextView" id="consoleview">
+                    <property name="editable">False</property>
+                    <property name="cursor_visible">False</property>
+                    <property name="focusable">1</property>
+                    <property name="extra-menu">consoleview-context-menu</property>
+                  </object>
+                </property>
+              </object>
+            </child>
+          </object>
+        </property>
+      </object>
+    </child>
+  </object>
+  <menu id="consoleview-context-menu">
+    <section>
+      <item>
+        <attribute name="label" translatable="yes">_Clear</attribute>
+        <attribute name="action">view.clear-console</attribute>
+      </item>
+    </section>
+  </menu>
+  <menu id="vcview-context-menu">
+    <section>
+      <attribute name="id">version-focused-section</attribute>
+      <item>
+        <attribute name="label" translatable="yes">_Compare</attribute>
+        <attribute name="action">view.compare</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">Co_mmit…</attribute>
+        <attribute name="action">view.vc-commit</attribute>
+      </item>
+    </section>
+    <section>
+      <attribute name="id">local-changes-section</attribute>
+      <item>
+        <attribute name="label" translatable="yes">_Add</attribute>
+        <attribute name="action">view.vc-add</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">_Unstage</attribute>
+        <attribute name="action">view.vc-unstage</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">_Remove</attribute>
+        <attribute name="action">view.vc-remove</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">Re_vert</attribute>
+        <attribute name="action">view.vc-revert</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">Delete</attribute>
+        <attribute name="action">view.vc-delete-locally</attribute>
+      </item>
+    </section>
+    <section>
+      <attribute name="id">resolve-section</attribute>
+      <item>
+        <attribute name="label" translatable="yes">Resolve Conflict</attribute>
+        <attribute name="action">view.vc-resolve</attribute>
+      </item>
+    </section>
+  </menu>
+  <object class="GtkListStore" id="liststore_vcs">
+    <columns>
+      <column type="gchararray"/>
+      <column type="gboolean"/>
+    </columns>
+  </object>
+</interface>

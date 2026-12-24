@@ -1,0 +1,321 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<interface>
+  <requires lib="gtk" version="4.0"/>
+  <requires lib="libadwaita" version="1.0"/>
+  <object class="AdwPreferencesDialog" id="root">
+    <property name="search-enabled">True</property>
+    <property name="width-request">800</property>
+    <child>
+      <object class="AdwPreferencesPage">
+        <property name="title" translatable="yes">Editor</property>
+        <property name="icon_name">text-editor-symbolic</property>
+        <child>
+          <object class="AdwPreferencesGroup">
+            <property name="title" translatable="yes">Appearance</property>
+            <child>
+              <object class="AdwComboRow" id="style_variant_combo_row">
+                <property name="title" translatable="yes">Interface Style</property>
+              </object>
+            </child>
+            <child>
+              <object class="AdwExpanderRow" id="custom_font_switch_row">
+                <property name="show-enable-switch">True</property>
+                <property name="title" translatable="yes">Use Custom Font</property>
+                <property name="subtitle" translatable="yes">Choose a font different to the system default monospace font</property>
+                <property name="expanded"
+                  bind-source="custom_font_switch_row"
+                  bind-property="enable-expansion"
+                  bind-flags="sync-create|bidirectional"
+                />
+                <child>
+                  <object class="AdwActionRow" id="font_action_row">
+                    <property name="title" translatable="yes">Font</property>
+                    <property name="subtitle" translatable="yes">The font used within the editor</property>
+                    <child type="suffix">
+                      <object class="GtkFontButton" id="fontpicker">
+                        <property name="font">Monospace 12</property>
+                        <property name="use_font">1</property>
+                        <property name="valign">center</property>
+                      </object>
+                    </child>
+                  </object>
+                </child>
+              </object>
+            </child>
+            <child>
+              <object class="AdwExpanderRow" id="syntax_highlighting_switch_row">
+                <property name="show-enable-switch">True</property>
+                <property name="title" translatable="yes">Use Syntax Highlighting</property>
+                <property name="expanded"
+                  bind-source="syntax_highlighting_switch_row"
+                  bind-property="enable-expansion"
+                  bind-flags="sync-create|bidirectional"
+                />
+                <child>
+                  <object class="AdwActionRow">
+                    <property name="title" translatable="yes">Color Scheme</property>
+                    <child type="suffix">
+                      <object class="GtkSourceStyleSchemeChooserButton" id="style_scheme_chooser_button">
+                        <property name="valign">center</property>
+                        <style>
+                          <class name="flat"/>
+                        </style>
+                      </object>
+                    </child>
+                  </object>
+                </child>
+              </object>
+            </child>
+          </object>
+        </child>
+        <child>
+          <object class="AdwPreferencesGroup">
+            <child>
+              <object class="AdwComboRow" id="text_wrapping_combo_row">
+                <property name="title" translatable="yes">Wrap Text</property>
+                <property name="subtitle" translatable="yes">How text should be wrapped when wider than the pane</property>
+              </object>
+            </child>
+          </object>
+        </child>
+        <child>
+          <object class="AdwPreferencesGroup">
+            <child>
+              <object class="AdwSwitchRow" id="checkbutton_highlight_current_line">
+                <property name="title" translatable="yes">Highlight Current Line</property>
+                <property name="subtitle" translatable="yes">Make the current line stand out with highlights</property>
+              </object>
+            </child>
+            <child>
+              <object class="AdwSwitchRow" id="checkbutton_show_line_numbers">
+                <property name="title" translatable="yes">Show Line Numbers</property>
+                <property name="subtitle" translatable="yes">Display line numbers next to each line of text</property>
+              </object>
+            </child>
+          </object>
+        </child>
+        <child>
+          <object class="AdwPreferencesGroup">
+            <child>
+              <object class="AdwSwitchRow" id="checkbutton_show_whitespace">
+                <property name="title" translatable="yes">Show whitespace</property>
+              </object>
+            </child>
+          </object>
+        </child>
+        <child>
+          <object class="AdwPreferencesGroup">
+            <property name="title" translatable="yes">Indentation</property>
+            <child>
+              <object class="AdwComboRow" id="tab_character_combo_row">
+                <property name="title" translatable="yes">Tab character</property>
+                <property name="subtitle" translatable="yes">The character to be inserted for Tab</property>
+              </object>
+            </child>
+            <child>
+              <object class="AdwSpinRow" id="spinbutton_tabsize">
+                <property name="title" translatable="yes">_Indentation Size</property>
+                <property name="subtitle" translatable="yes">The number of characters to indent</property>
+                <property name="use_underline">1</property>
+                <property name="adjustment">
+                  <object class="GtkAdjustment">
+                    <property name="lower">1</property>
+                    <property name="upper">8</property>
+                    <property name="value">4</property>
+                    <property name="step_increment">1</property>
+                    <property name="page_increment">10</property>
+                  </object>
+                </property>
+              </object>
+            </child>
+          </object>
+        </child>
+        <child>
+          <object class="AdwPreferencesGroup">
+            <property name="title" translatable="yes">Code Overview</property>
+            <child>
+              <object class="AdwSwitchRow" id="checkbutton_show_overview_map">
+                <property name="title" translatable="yes">Show overview map</property>
+              </object>
+            </child>
+          </object>
+        </child>
+        <child>
+          <object class="AdwPreferencesGroup">
+            <property name="title" translatable="yes">External Editor</property>
+            <child>
+              <object class="AdwExpanderRow" id="system_editor_checkbutton">
+                <property name="show-enable-switch">True</property>
+                <property name="title" translatable="yes">Use custom text editor</property>
+                <property name="subtitle" translatable="yes">Choose an external text editor different to the system default</property>
+                <property name="expanded"
+                  bind-source="system_editor_checkbutton"
+                  bind-property="enable-expansion"
+                  bind-flags="sync-create|bidirectional"
+                />
+                <child>
+                  <object class="AdwEntryRow" id="custom_edit_command_entry">
+                    <property name="title" translatable="yes">Custom Editor Command</property>
+                  </object>
+                </child>
+              </object>
+            </child>
+          </object>
+        </child>
+      </object>
+    </child>
+    <child>
+      <object class="AdwPreferencesPage">
+        <property name="title" translatable="yes">Folder Comparison</property>
+        <property name="icon_name">folder-symbolic</property>
+        <child>
+          <object class="AdwPreferencesGroup">
+            <property name="title" translatable="yes">Comparison Options</property>
+            <child>
+              <object class="AdwExpanderRow" id="checkbutton_shallow_compare">
+                <property name="show-enable-switch">True</property>
+                <property name="title" translatable="yes">Compare files based only on size and timestamp</property>
+                <property name="expanded"
+                  bind-source="checkbutton_shallow_compare"
+                  bind-property="enable-expansion"
+                  bind-flags="sync-create|bidirectional"
+                />
+                <child>
+                  <object class="AdwComboRow" id="timestamp_resolution_combo_row">
+                    <property name="title" translatable="yes">Timestamp resolution</property>
+                  </object>
+                </child>
+              </object>
+            </child>
+          </object>
+        </child>
+        <child>
+          <object class="AdwPreferencesGroup">
+            <child>
+              <object class="AdwSwitchRow" id="checkbutton_ignore_symlinks">
+                <property name="title" translatable="yes">Ignore symbolic links</property>
+              </object>
+            </child>
+          </object>
+        </child>
+        <child>
+          <object class="AdwPreferencesGroup">
+            <child>
+              <object class="AdwSwitchRow" id="checkbutton_folder_filter_text">
+                <property name="title" translatable="yes">Apply text filters during folder comparisons</property>
+                <property name="subtitle" translatable="yes">Enabling text filters will make comparing large files much slower</property>
+              </object>
+            </child>
+          </object>
+        </child>
+        <child>
+          <object class="AdwPreferencesGroup">
+            <property name="title" translatable="yes">Visible Columns</property>
+            <child>
+              <object class="GtkBox" id="column_list_vbox">
+                <property name="hexpand">1</property>
+                <property name="orientation">vertical</property>
+                <child>
+                  <placeholder/>
+                </child>
+              </object>
+            </child>
+          </object>
+        </child>
+      </object>
+    </child>
+    <child>
+      <object class="AdwPreferencesPage">
+        <property name="title" translatable="yes">Version Control</property>
+        <property name="icon_name">git-symbolic</property>
+        <child>
+          <object class="AdwPreferencesGroup">
+            <property name="title" translatable="yes">Version Comparisons</property>
+
+            <child>
+              <object class="AdwComboRow" id="version_order_combo_row">
+                <property name="title" translatable="yes">Order when Comparing File Revisions</property>
+              </object>
+            </child>
+            <child>
+              <object class="AdwComboRow" id="merge_order_combo_row">
+                <property name="title" translatable="yes">Order when Merging Files</property>
+              </object>
+            </child>
+          </object>
+        </child>
+        <child>
+          <object class="AdwPreferencesGroup">
+            <property name="title" translatable="yes">Commit Message</property>
+            <child>
+              <object class="AdwSwitchRow" id="checkbutton_show_commit_margin">
+                <property name="title" translatable="yes">Show right margin</property>
+              </object>
+            </child>
+            <child>
+              <object class="AdwSpinRow" id="spinbutton_commit_margin">
+                <property name="title" translatable="yes">Margin position</property>
+                <property name="adjustment">
+                  <object class="GtkAdjustment">
+                    <property name="lower">70</property>
+                    <property name="upper">120</property>
+                    <property name="value">72</property>
+                    <property name="step_increment">1</property>
+                    <property name="page_increment">10</property>
+                  </object>
+                </property>
+              </object>
+            </child>
+            <child>
+              <object class="AdwSwitchRow" id="checkbutton_break_commit_lines">
+                <property name="title" translatable="yes">Automatically _break lines at right margin on commit</property>
+                <property name="use_underline">1</property>
+              </object>
+            </child>
+          </object>
+        </child>
+      </object>
+    </child>
+    <child>
+      <object class="AdwPreferencesPage">
+        <property name="title" translatable="yes">Filters</property>
+        <property name="icon_name">view-list-symbolic</property>
+        <child>
+          <object class="AdwPreferencesGroup">
+            <property name="title" translatable="yes">Filename filters</property>
+            <property name="description" translatable="yes" comments="Translators: &apos;filter out&apos; refers to removing matched files and folders from the display">When performing directory comparisons, you may filter out files and directories by name. Each pattern is a list of shell style wildcards separated by spaces.</property>
+            <child>
+              <object class="GtkBox" id="file_filters_vbox">
+                <property name="hexpand">1</property>
+                <property name="orientation">vertical</property>
+              </object>
+            </child>
+          </object>
+        </child>
+        <child>
+          <object class="AdwPreferencesGroup">
+            <property name="title" translatable="yes">Change trimming</property>
+            <child>
+              <object class="AdwSwitchRow" id="checkbutton_ignore_blank_lines">
+                <property name="title" translatable="yes">Trim blank line differences from the start and end of changes</property>
+                <property name="subtitle" translatable="yes">Removing blank lines can simplify comparisons, and can combine with text filters to fully remove changes.</property>
+              </object>
+            </child>
+          </object>
+        </child>
+        <child>
+          <object class="AdwPreferencesGroup">
+            <property name="title" translatable="yes">Text filters</property>
+            <property name="description" translatable="yes">When performing file comparisons, you may ignore certain types of changes. Each pattern here is a python regular expression which replaces matching text with the empty string before comparison is performed. If the expression contains groups, only the groups are replaced. See the user manual for more details.</property>
+            <child>
+              <object class="GtkBox" id="text_filters_vbox">
+                <property name="hexpand">1</property>
+                <property name="orientation">vertical</property>
+              </object>
+            </child>
+          </object>
+        </child>
+      </object>
+    </child>
+  </object>
+</interface>

@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<interface>
+  <requires lib="gtk" version="4.0"/>
+  <object class="GtkGrid" id="root">
+    <property name="margin_start">6</property>
+    <property name="margin_top">6</property>
+    <property name="margin_end">6</property>
+    <property name="margin_bottom">6</property>
+    <property name="row_spacing">6</property>
+    <child>
+      <object class="GtkSearchEntry" id="search_entry">
+        <property name="focusable">True</property>
+        <property name="activates_default">True</property>
+        <property name="placeholder_text" translatable="yes">Search recent comparisons…</property>
+        <layout>
+          <property name="column">0</property>
+          <property name="row">0</property>
+        </layout>
+      </object>
+    </child>
+    <child>
+      <object class="GtkScrolledWindow">
+        <property name="hexpand">True</property>
+        <child>
+          <object class="GtkListBox" id="recent_chooser">
+            <property name="focusable">True</property>
+            <property name="vexpand">True</property>
+            <property name="activate_on_single_click">False</property>
+          </object>
+        </child>
+        <layout>
+          <property name="column">0</property>
+          <property name="row">1</property>
+        </layout>
+      </object>
+    </child>
+    <child>
+      <object class="GtkButton" id="open_button">
+        <property name="label" translatable="yes">_Open</property>
+        <property name="focusable">True</property>
+        <property name="use_underline">True</property>
+        <layout>
+          <property name="column">0</property>
+          <property name="row">2</property>
+        </layout>
+      </object>
+    </child>
+  </object>
+</interface>

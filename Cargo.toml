@@ -1,0 +1,30 @@
+[package]
+name = "meld-rs"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+license = "GPL-2.0-or-later"
+description = "Visual diff and merge tool (Rust port of Meld)"
+
+[lib]
+name = "meld"
+path = "src/lib.rs"
+
+[[bin]]
+name = "meld"
+path = "src/main.rs"
+# lib と同名のため、文書の出力先が衝突する
+doc = false
+
+[dependencies]
+adw = { version = "0.9", package = "libadwaita", features = ["v1_8"] }
+fancy-regex = "0.22"
+futures-channel = "0.3"
+futures-util = "0.3"
+gettext-rs = { version = "0.9", features = ["gettext-system"] }
+gtk = { version = "0.11", package = "gtk4", features = ["gnome_49"] }
+sourceview5 = { version = "0.11", features = ["v5_18"] }
+
+[lints.clippy]
+# 操作名と処理の対応表は、型に名前を付けるよりその場に書くほうが読みやすい
+type_complexity = "allow"

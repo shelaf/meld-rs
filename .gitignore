@@ -1,0 +1,4 @@
+/target
+# makepkg の生成物
+/packaging/arch/*
+!/packaging/arch/PKGBUILD
