@@ -58,6 +58,11 @@ impl FileState {
         }
     }
 
+    fn icon_color(self) -> Option<gdk::RGBA> {
+        let is_plain = matches!(self, Self::Ignored | Self::Unversioned | Self::Error);
+        self.color().filter(|_| !is_plain)
+    }
+
     fn is_italic(self) -> bool {
         matches!(self, Self::NoChange | Self::Empty | Self::Scanning)
     }
@@ -388,7 +393,9 @@ pub fn name_column(title: &str, pane: usize) -> gtk::TreeViewColumn {
         };
         let cell = cell.downcast_ref::<EmblemRenderer>().unwrap();
         let name = item.icon.or_else(|| item.state.icon(item.is_dir));
-        cell.set_icon(name, item.state.color().filter(|_| !item.is_dir));
+        // エラーの行では、エラーのないペインに何も表示しない
+        let name = name.filter(|_| !item.text.is_empty());
+        cell.set_icon(name, item.state.icon_color().filter(|_| !item.is_dir));
     });
     let text = gtk::CellRendererText::new();
     column.pack_start(&text, true);

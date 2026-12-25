@@ -7,8 +7,10 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Read};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -18,6 +20,7 @@ use fancy_regex::Regex;
 use futures_channel::oneshot;
 use gtk::{gio, glib, prelude::*};
 
+use crate::files::error_text;
 use crate::filters::FilterEntry;
 use crate::misc::{all_same, filter_ranges, remove_ranges};
 
@@ -234,7 +237,7 @@ pub struct Listing {
     /// 同じ名前とみなされたために表示されないファイルと、代わりに表示されるファイル
     pub shadowed: Vec<(usize, String, String)>,
     /// 前後の空白だけが他と異なるファイル
-    pub whitespace: Vec<String>,
+    pub whitespace: Vec<(usize, String)>,
 }
 
 impl Listing {
@@ -261,7 +264,7 @@ impl Listing {
         let stripped = key.trim().to_string();
         let known = self.stripped.entry(stripped).or_insert_with(|| key.clone());
         if *known != key {
-            self.whitespace.push(name.clone());
+            self.whitespace.push((pane, name.clone()));
         }
         let row = self
             .items
@@ -389,7 +392,7 @@ pub struct Folder {
     /// 名前を文字列に変換できないファイル
     pub invalid: Vec<(usize, String)>,
     pub shadowed: Vec<(usize, String, String)>,
-    pub whitespace: Vec<String>,
+    pub whitespace: Vec<(usize, String)>,
     /// 含まれるシンボリックリンク
     pub links: Vec<LinkId>,
     /// 各フォルダと、先読みしたその内容
@@ -438,27 +441,30 @@ fn list_folder(
         let entries = match entries {
             Ok(entries) => entries,
             Err(e) => {
-                folder.errors.push((pane, e.to_string()));
+                folder.errors.push((pane, error_text(&e)));
                 folder.different = true;
                 continue;
             }
         };
         for entry in entries {
-            let name = match entry.file_name().into_string() {
+            let name = entry.file_name();
+            let text = name.to_string_lossy();
+            if options
+                .name_filters
+                .iter()
+                .any(|filter| filter.active && filter.is_match(&text))
+            {
+                continue;
+            }
+            let name = match name.into_string() {
                 Ok(name) => name,
                 Err(name) => {
-                    let path = root.join(name).to_string_lossy().into_owned();
+                    let path = root.join(escape_invalid(&name));
+                    let path = path.to_string_lossy().into_owned();
                     folder.invalid.push((pane, path));
                     continue;
                 }
             };
-            if options
-                .name_filters
-                .iter()
-                .any(|filter| filter.active && filter.is_match(&name))
-            {
-                continue;
-            }
             let path = entry.path();
             let metadata = match path.symlink_metadata() {
                 Ok(metadata) if !metadata.is_symlink() => metadata,
@@ -475,7 +481,7 @@ fn list_folder(
                         Err(e) => {
                             let message = match e.kind() {
                                 io::ErrorKind::NotFound => format!("{name}: Dangling symlink"),
-                                _ => format!("{name}: {e}"),
+                                _ => format!("{name}: {}", error_text(&e)),
                             };
                             folder.errors.push((pane, message));
                             folder.different = true;
@@ -484,7 +490,8 @@ fn list_folder(
                     }
                 }
                 Err(e) => {
-                    folder.errors.push((pane, format!("{name}: {e}")));
+                    let message = format!("{name}: {}", error_text(&e));
+                    folder.errors.push((pane, message));
                     continue;
                 }
             };
@@ -531,46 +538,74 @@ fn list_folder(
     folder
 }
 
-/// 属性の複製に対応しないファイルシステムがあるため、その失敗は無視する
-fn copy_attributes(source: &Path, target: &Path) {
-    let source = gio::File::for_path(source);
-    let result = source.copy_attributes(
+/// 文字列に変換できないバイトを、元の Meld と同じ表記で示す
+fn escape_invalid(name: &OsStr) -> String {
+    let mut text = String::new();
+    for chunk in name.as_bytes().utf8_chunks() {
+        text += chunk.valid();
+        for byte in chunk.invalid() {
+            // Python は不正なバイトを U+DC00 以降の文字として扱い、その UTF-8 表現を表示する
+            text += &format!(
+                r"\xed\x{:02x}\x{:02x}",
+                0xb0 | byte >> 6,
+                0x80 | byte & 0x3f
+            );
+        }
+    }
+    text
+}
+
+/// 権限や属性の変更に対応しないファイルシステムでは、その失敗を無視する
+fn copy_attributes(source: &Path, target: &Path) -> Result<(), String> {
+    let result = gio::File::for_path(source).copy_attributes(
         &gio::File::for_path(target),
         gio::FileCopyFlags::NONE,
         gio::Cancellable::NONE,
     );
-    if let Err(e) = result {
-        glib::g_debug!("meld", "{e}");
+    match result {
+        Err(e)
+            if !e.matches(gio::IOErrorEnum::PermissionDenied)
+                && !e.matches(gio::IOErrorEnum::NotSupported) =>
+        {
+            Err(format!("{}: '{}'", e.message(), target.display()))
+        }
+        _ => Ok(()),
     }
 }
 
-fn copy_link(source: &Path, target: &Path) -> io::Result<()> {
+/// 失敗した場所を含むエラー文にする
+pub fn at(path: &Path) -> impl Fn(io::Error) -> String {
+    move |e| format!("{}: '{}'", error_text(&e), path.display())
+}
+
+fn copy_link(source: &Path, target: &Path) -> Result<(), String> {
     if target
         .symlink_metadata()
         .is_ok_and(|metadata| !metadata.is_dir())
     {
-        fs::remove_file(target)?;
+        fs::remove_file(target).map_err(at(target))?;
     }
-    symlink(fs::read_link(source)?, target)
+    symlink(fs::read_link(source).map_err(at(source))?, target).map_err(at(target))
 }
 
 /// シンボリックリンクは、リンクのまま複製する
-pub fn copy_file(source: &Path, target: &Path) -> io::Result<()> {
+pub fn copy_file(source: &Path, target: &Path) -> Result<(), String> {
     if source.is_symlink() {
         return copy_link(source, target);
     }
-    let file_type = source.metadata()?.file_type();
+    let file_type = source.metadata().map_err(at(source))?.file_type();
     if file_type.is_fifo() || file_type.is_socket() || !file_type.is_file() {
-        return Err(io::Error::other("Not a file"));
+        return Err("Not a file".into());
     }
     // fs::copy は、権限を変更できないファイルシステムで失敗する
-    io::copy(&mut File::open(source)?, &mut File::create(target)?)?;
-    copy_attributes(source, target);
-    Ok(())
+    let mut input = File::open(source).map_err(at(source))?;
+    let mut output = File::create(target).map_err(at(target))?;
+    io::copy(&mut input, &mut output).map_err(at(target))?;
+    copy_attributes(source, target)
 }
 
 /// 複製先に既にあるファイルのうち、複製元にないものは残す
-pub fn copy_tree(source: &Path, target: &Path) -> io::Result<()> {
+pub fn copy_tree(source: &Path, target: &Path) -> Result<(), String> {
     if source.is_symlink() {
         return copy_link(source, target);
     }
@@ -578,14 +613,13 @@ pub fn copy_tree(source: &Path, target: &Path) -> io::Result<()> {
         return copy_file(source, target);
     }
     if !target.is_dir() {
-        fs::create_dir(target)?;
+        fs::create_dir(target).map_err(at(target))?;
     }
-    for entry in fs::read_dir(source)? {
-        let entry = entry?;
+    for entry in fs::read_dir(source).map_err(at(source))? {
+        let entry = entry.map_err(at(source))?;
         copy_tree(&entry.path(), &target.join(entry.file_name()))?;
     }
-    copy_attributes(source, target);
-    Ok(())
+    copy_attributes(source, target)
 }
 
 #[cfg(test)]
@@ -755,7 +789,20 @@ mod tests {
             ]
         );
         assert_eq!(listing.shadowed, [(1, "FILE".into(), "file".into())]);
-        assert_eq!(listing.whitespace, ["only"]);
+        assert_eq!(listing.whitespace, [(0, "only".into())]);
+    }
+
+    // 不正なバイトは Python のエラー表示と同じ表記にし、失敗した複製は場所を示す
+    #[test]
+    fn error_messages() {
+        assert_eq!(escape_invalid(OsStr::new("あa")), "あa");
+        let name = OsStr::from_bytes(b"bad\xff\x80.txt");
+        assert_eq!(escape_invalid(name), r"bad\xed\xb3\xbf\xed\xb2\x80.txt");
+
+        let dir = TempDir::new("copy-error");
+        let (source, target) = (dir.0.join("missing"), dir.0.join("target"));
+        let message = format!("No such file or directory: '{}'", source.display());
+        assert_eq!(copy_file(&source, &target), Err(message));
     }
 
     // 更新日時と権限を維持し、複製先だけにあるファイルとリンクの種類も維持する

@@ -41,7 +41,7 @@ pub fn shared_parent(files: &[Option<gio::File>]) -> Option<gio::File> {
     None
 }
 
-fn home_relative(file: &gio::File) -> String {
+pub fn home_relative(file: &gio::File) -> String {
     let home = gio::File::for_path(glib::home_dir());
     match home.relative_path(file) {
         Some(path) => Path::new("~").join(path).to_string_lossy().into_owned(),
@@ -126,6 +126,18 @@ fn editor_command(command: &str, path: &Path, line: usize) -> Option<Vec<String>
     Some(words.into_iter().map(replace).collect())
 }
 
+/// エラー番号を除いた説明
+pub fn error_text(error: &std::io::Error) -> String {
+    let text = error.to_string();
+    let number = error
+        .raw_os_error()
+        .map(|code| format!(" (os error {code})"));
+    match number.and_then(|number| text.strip_suffix(&number)) {
+        Some(text) => text.into(),
+        None => text,
+    }
+}
+
 fn parent_window(widget: &impl IsA<gtk::Widget>) -> Option<gtk::Window> {
     widget.root().and_downcast()
 }
@@ -159,9 +171,22 @@ fn is_text(file: &gio::File) -> bool {
 
 /// 既定のアプリケーション、または設定されたエディタで開く
 pub fn open_external(file: &gio::File, line: usize, widget: &impl IsA<gtk::Widget>) {
-    if is_directory(file) {
-        open_parent(file, widget);
-        return;
+    match file.query_file_type(gio::FileQueryInfoFlags::NONE, gio::Cancellable::NONE) {
+        gio::FileType::Directory => {
+            open_parent(file, widget);
+            return;
+        }
+        gio::FileType::Special => {
+            let message =
+                gettext("External opening of files of type “{file_type}” is not supported");
+            dialogs::error(
+                widget,
+                &gettext("Unsupported file type"),
+                &message.replace("{file_type}", "special"),
+            );
+            return;
+        }
+        _ => {}
     }
     let settings = settings();
     if is_text(file) && !settings.boolean("use-system-editor") {
@@ -170,7 +195,7 @@ pub fn open_external(file: &gio::File, line: usize, widget: &impl IsA<gtk::Widge
             .path()
             .and_then(|path| editor_command(command.trim(), &path, line))
             .unwrap_or_default();
-        if let Some((program, arguments)) = arguments.split_first().filter(|(p, _)| !p.is_empty()) {
+        if let Some((program, arguments)) = arguments.split_first() {
             match Command::new(program).args(arguments).spawn() {
                 // 終了したエディタをゾンビプロセスとして残さない
                 Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
@@ -178,7 +203,7 @@ pub fn open_external(file: &gio::File, line: usize, widget: &impl IsA<gtk::Widge
                     dialogs::error(
                         widget,
                         &gettext("Failed to launch custom editor"),
-                        &e.to_string(),
+                        &error_text(&e),
                     );
                 }
             }

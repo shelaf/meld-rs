@@ -8,7 +8,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -18,7 +17,9 @@ use gettextrs::gettext;
 use gtk::{gdk, gio, glib, prelude::*};
 
 use crate::archive;
-use crate::compare::{Comparison, Entry, Options, ScanOptions, copy_file, copy_tree, scan_folder};
+use crate::compare::{
+    Comparison, Entry, Options, ScanOptions, at, copy_file, copy_tree, scan_folder,
+};
 use crate::config::RESOURCE_BASE;
 use crate::dialogs;
 use crate::doc::{self, Base, DiffOptions, Doc, Event, Visibility};
@@ -27,7 +28,7 @@ use crate::filters::FilterEntry;
 use crate::matchers::myers::Tag;
 use crate::misc::shorten_names;
 use crate::recent::RecentType;
-use crate::settings::{bind_view, meld_settings, save_filters, settings};
+use crate::settings::{meld_settings, save_filters, settings};
 use crate::tree::{self, FileState, Item, Row, Tree};
 use crate::widgets::chunk_map::{ChunkMap, Span};
 use crate::widgets::file_button::FileButton;
@@ -52,8 +53,8 @@ struct Mark {
 struct ScanErrors {
     invalid: Vec<(usize, String)>,
     shadowed: Vec<(usize, String)>,
-    /// 対応する名前を比較できるように、すべてのペインに表示する
-    whitespace: Vec<Vec<String>>,
+    /// すべてのペインに表示する
+    whitespace: Vec<String>,
 }
 
 pub struct DirDiff {
@@ -420,7 +421,7 @@ impl DirDiff {
             .bind_property("reveal-child", &toolbar_revealer, "reveal-child")
             .sync_create()
             .build();
-        bind_view(&revealer, &[("show-overview-map", "reveal-child")]);
+
         let action = gio::PropertyAction::new("show-overview-map", &revealer, "reveal-child");
         self.base.actions.add_action(&action);
     }
@@ -860,10 +861,7 @@ impl DirDiff {
             .set_progress(gettext("Scanning {folder}").replace("{folder}", ""));
         doc::yield_now().await;
 
-        let mut errors = ScanErrors {
-            whitespace: vec![Vec::new(); self.panes],
-            ..ScanErrors::default()
-        };
+        let mut errors = ScanErrors::default();
         let mut changed: Vec<gtk::TreeIter> = Vec::new();
         let options = Arc::new(self.scan_options());
         // 前の走査により、対象の行が削除されていることがある
@@ -919,10 +917,9 @@ impl DirDiff {
                     .replace("{second_file}", &path(shown));
                 errors.shadowed.push((*pane, message));
             }
-            for name in &folder.whitespace {
-                for (paths, root) in errors.whitespace.iter_mut().zip(&roots) {
-                    paths.push(root.join(name).to_string_lossy().into_owned());
-                }
+            for (pane, name) in &folder.whitespace {
+                let path = roots[*pane].join(name);
+                errors.whitespace.push(path.to_string_lossy().into_owned());
             }
             errors.invalid.extend(folder.invalid);
 
@@ -968,7 +965,7 @@ impl DirDiff {
             if self.scans.get() == 0 {
                 self.update_row(&root);
             }
-            TreeViewExt::set_cursor(self.view(), &self.tree.store.path(&root), None, false);
+            TreeViewExt::set_cursor(&self.views[0], &self.tree.store.path(&root), None, false);
         }
         self.update_sensitivity();
     }
@@ -977,12 +974,12 @@ impl DirDiff {
     fn finish_empty(&self, iter: &gtk::TreeIter, is_all: bool, changed: &mut Vec<gtk::TreeIter>) {
         let message = gettext("empty folder");
         let store = &self.tree.store;
-        if store.iter_has_child(iter) {
-            // 読み取りのエラーが表示されている
-            return;
-        }
         if self.base.action_state("folder-status-same") || !is_all {
             self.tree.append_empty(iter, &message);
+            // 比較する内容がない場合は、差異がないという案内を表示しない
+            if store.iter_depth(iter) == 0 {
+                changed.push(*iter);
+            }
             return;
         }
         let mut iter = *iter;
@@ -1041,7 +1038,7 @@ impl DirDiff {
         if let Some(folder) = duplicate {
             let message = gettext("Folder {} is being compared to itself")
                 .replace("{}", &files::path_or_uri(folder));
-            self.show_message(Some("dialog-warning-symbolic"), &message, "");
+            self.show_message(Some("dialog-warning-symbolic"), &message, "", "Hi_de");
         } else if is_identical {
             let is_active = |filters: &RefCell<Vec<FilterEntry>>| {
                 filters.borrow().iter().any(|filter| filter.active)
@@ -1068,14 +1065,15 @@ impl DirDiff {
                 None,
                 &gettext("Folders have no differences"),
                 &notes.join(" "),
+                "Hide",
             );
         }
     }
 
-    /// 閉じる操作は、すべてのペインに反映する
-    fn show_message(&self, icon: Option<&str>, primary: &str, secondary: &str) {
-        let hide = gettext("Hi_de");
-        for area in &self.msg_areas {
+    /// 閉じる操作は、すべてのペインに反映する。hide は最初以外のペインのボタン名
+    fn show_message(&self, icon: Option<&str>, primary: &str, secondary: &str, hide: &str) {
+        for (pane, area) in self.msg_areas.iter().enumerate() {
+            let hide = gettext(if pane == 0 { "Hi_de" } else { hide });
             let areas: Vec<_> = self.msg_areas.iter().map(|area| area.downgrade()).collect();
             let buttons = [(&*hide, gtk::ResponseType::Close)];
             area.show(icon, primary, Some(secondary), &buttons, move |_| {
@@ -1119,7 +1117,7 @@ impl DirDiff {
                         "This comparison found some files that differed only in leading or \
                          trailing whitespace. Their names appear as:",
                     ),
-                    errors.whitespace[pane].clone(),
+                    errors.whitespace.clone(),
                 ),
             ];
             let mut found: Vec<_> = sections
@@ -1487,7 +1485,7 @@ impl DirDiff {
                     let message = gettext("Couldn’t copy {source}\nto {dest}.\n\n{error}")
                         .replace("{source}", &from.to_string_lossy())
                         .replace("{dest}", &to.to_string_lossy())
-                        .replace("{error}", &e.to_string());
+                        .replace("{error}", &e);
                     dialogs::error(&diff.root, &gettext("Error copying file"), &message);
                 }
                 // 確認の間に、再読み込みにより行が削除されることがある
@@ -1590,12 +1588,12 @@ impl DirDiff {
     }
 }
 
-fn copy_path(source: &Path, target: &Path) -> io::Result<()> {
+fn copy_path(source: &Path, target: &Path) -> Result<(), String> {
     if source.is_dir() {
         return copy_tree(source, target);
     }
     if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent)?;
+        fs::create_dir_all(parent).map_err(at(parent))?;
     }
     copy_file(source, target)
 }
