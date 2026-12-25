@@ -10,7 +10,7 @@ use adw::prelude::*;
 use gtk::glib;
 use sourceview5::prelude::*;
 
-use crate::config::RESOURCE_BASE;
+use crate::config::{RESOURCE_BASE, USER_FOLDER};
 use crate::settings::settings;
 use crate::vcview::text_width;
 use crate::widgets::source_view::CommitMessageView;
@@ -27,7 +27,9 @@ struct History {
 
 impl History {
     fn load() -> Self {
-        let path = glib::user_config_dir().join("meld/history.ini");
+        let path = glib::user_config_dir()
+            .join(USER_FOLDER)
+            .join("history.ini");
         let file = glib::KeyFile::new();
         if path.exists()
             && let Err(e) = file.load_from_file(&path, glib::KeyFileFlags::KEEP_COMMENTS)

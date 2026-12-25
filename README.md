@@ -32,7 +32,7 @@ cd packaging/arch
 makepkg -si
 ```
 
-実行ファイルの名前は元の Meld と同じ `meld` です。アプリケーション ID は `org.gnome.Meld.Rust` なので、起動中の元の Meld とは別に動作します。最近の比較は元の Meld と共有しますが、設定(GSettings)は共有せず、引き継ぎもしません。
+実行ファイルの名前は元の Meld と同じ `meld` です。アプリケーション ID は `org.gnome.Meld.Rust` なので、起動中の元の Meld とは別に動作します。設定(GSettings)、最近の比較、コミットメッセージの履歴は元の Meld と共有せず、引き継ぎもしません。
 
 ## テスト
 

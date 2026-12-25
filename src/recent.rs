@@ -12,7 +12,7 @@ use gettextrs::gettext;
 use gtk::{gio, glib, prelude::*};
 
 use crate::archive;
-use crate::config::RESOURCE_BASE;
+use crate::config::{RESOURCE_BASE, USER_FOLDER};
 use crate::doc::Doc;
 use crate::files;
 use crate::misc::shorten_names;
@@ -69,8 +69,20 @@ fn uris(files: &[gio::File]) -> Vec<String> {
     files.iter().map(|file| file.uri().into()).collect()
 }
 
+fn folder() -> PathBuf {
+    glib::user_data_dir().join(USER_FOLDER)
+}
+
+/// 元の Meld は、デスクトップ共通の履歴にあるすべての比較を一覧に表示するため、専用の履歴を使用する。
+/// 変更は破棄した時点で保存される
+fn manager() -> gtk::RecentManager {
+    glib::Object::builder()
+        .property("filename", folder().join("recent.xbel"))
+        .build()
+}
+
 fn write(kind: RecentType, files: &[gio::File]) -> Result<PathBuf, glib::Error> {
-    let folder = glib::user_data_dir().join("meld");
+    let folder = folder();
     std::fs::create_dir_all(&folder)
         .map_err(|e| glib::Error::new(gio::IOErrorEnum::Failed, &e.to_string()))?;
     let path = folder.join(format!("recent-{}.meldcmp", glib::uuid_string_random()));
@@ -81,8 +93,9 @@ fn write(kind: RecentType, files: &[gio::File]) -> Result<PathBuf, glib::Error> 
     Ok(path)
 }
 
-fn items() -> Vec<(gtk::RecentInfo, Comparison)> {
-    let recent = gtk::RecentManager::default().items().into_iter();
+/// 項目の日時は manager が所有するため、項目を使用する間は manager を破棄してはならない
+fn items(manager: &gtk::RecentManager) -> Vec<(gtk::RecentInfo, Comparison)> {
+    let recent = manager.items().into_iter();
     recent
         .filter(|info| info.mime_type() == MIME_TYPE && info.exists())
         .filter_map(|info| {
@@ -98,7 +111,8 @@ pub fn add(kind: RecentType, files: &[gio::File]) {
     if files.is_empty() || files.iter().any(is_temporary) {
         return;
     }
-    let existing = items()
+    let manager = manager();
+    let existing = items(&manager)
         .into_iter()
         .find(|(_, (k, f))| *k == kind && uris(f) == uris(files));
     let uri = match existing {
@@ -130,7 +144,7 @@ pub fn add(kind: RecentType, files: &[gio::File]) {
         &[],
         true,
     );
-    gtk::RecentManager::default().add_full(&uri, &data);
+    manager.add_full(&uri, &data);
 }
 
 pub fn add_doc(doc: &dyn Doc) {
@@ -179,7 +193,8 @@ pub fn setup_selector(popover: &gtk::Popover, on_open: impl Fn(String) + 'static
         #[weak]
         list,
         move |_| {
-            let mut found = items();
+            let manager = manager();
+            let mut found = items(&manager);
             found.sort_by_key(|(info, _)| std::cmp::Reverse(info.modified().to_unix()));
             list.remove_all();
             let names = found

@@ -21,8 +21,9 @@ use meld::doc::{DiffOptions, Doc};
 use meld::filediff::FileDiff;
 use meld::filters::FilterType;
 use meld::matchers::differ::LineSource;
+use meld::recent::RecentType;
 use meld::window::Window;
-use meld::{archive, config, preferences, settings, style, widgets};
+use meld::{archive, config, preferences, recent, settings, style, widgets};
 
 fn lines(source: &impl LineSource, start: usize, end: usize) -> Vec<String> {
     source
@@ -992,6 +993,37 @@ fn image_comparison(window: &Rc<Window>, folder: &Path) {
     doc.request_close();
 }
 
+// 最近の比較は専用の履歴に保存し、元の Meld と共有しない
+fn recent_comparisons(window: &Rc<Window>) {
+    // 一時フォルダのファイルは履歴の対象とならないため、存在しないファイルを使用する
+    let files =
+        |name: &str| ["l", "r"].map(|side| gio::File::for_path(format!("/none/{side}/{name}")));
+    for name in ["first", "second", "first"] {
+        recent::add(RecentType::File, &files(name));
+    }
+    let data = glib::user_data_dir();
+    let saved = fs::read_dir(data.join("meld-rs")).unwrap();
+    let is_comparison = |entry: &fs::DirEntry| {
+        entry
+            .path()
+            .extension()
+            .is_some_and(|name| name == "meldcmp")
+    };
+    assert_eq!(saved.flatten().filter(is_comparison).count(), 2);
+    assert!(data.join("meld-rs/recent.xbel").exists());
+    assert!(!data.join("meld").exists() && !data.join("recently-used.xbel").exists());
+
+    let popover = gtk::Popover::new();
+    popover.set_parent(&window.window);
+    recent::setup_selector(&popover, |_| ());
+    // ウィンドウの表示前にポップオーバーを開くと、weston が異常終了する
+    wait("ウィンドウの表示", || window.window.width() > 0);
+    popover.popup();
+    let count = || descendants::<gtk::ListBoxRow>(&popover).len();
+    wait("最近の比較の表示", || count() == 2);
+    popover.unparent();
+}
+
 fn preferences_dialog(window: &Rc<Window>) {
     let settings = settings::settings();
     let dialog = preferences::dialog();
@@ -1079,7 +1111,7 @@ fn gui() {
     let window = Window::new(&app);
     window.window.set_default_size(1000, 700);
     window.window.present();
-    let tests: [(&str, fn(&Rc<Window>, &Path)); 19] = [
+    let tests: [(&str, fn(&Rc<Window>, &Path)); 20] = [
         ("buffer", |_, _| {
             buffer_lines();
             empty_buffer();
@@ -1105,6 +1137,7 @@ fn gui() {
         ("vc", version_control),
         ("archive", archive_comparison),
         ("image", image_comparison),
+        ("recent", |window, _| recent_comparisons(window)),
         ("preferences", |window, _| preferences_dialog(window)),
     ];
     // 別々のプロセスで並列に実行できるように、環境変数で項目を選択する
