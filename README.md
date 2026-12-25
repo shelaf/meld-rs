@@ -40,7 +40,7 @@ makepkg -si
 cargo test
 ```
 
-`tests/gui.rs` は実際の画面を操作するため、X11 または Wayland の画面が必要です。`tests/vc.rs` は一時フォルダにリポジトリを作成し、インストールされていないバージョン管理のテストは省略します。
+`tests/gui.rs` は実際の画面を操作するため、X11 または Wayland の画面が必要です。`tests/vc.rs` は一時フォルダにリポジトリを作成し、インストールされていないバージョン管理のテストは省略します。`tests/data.rs` は `desktop-file-validate` と `appstreamcli` で配布するファイルを検証し、コマンドがない場合は省略します。
 
 ## 元の Meld との違い
 

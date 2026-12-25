@@ -58,7 +58,7 @@ check() {
   cd meld-rs
   export CARGO_TARGET_DIR=target
   # tests/gui.rs は画面が必要なため除外する
-  cargo test --frozen --release --lib --test vc
+  cargo test --frozen --release --lib --test vc --test data
 }
 
 package() {

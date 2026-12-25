@@ -12,6 +12,7 @@ fn run(command: &mut Command) {
 
 fn main() {
     println!("cargo::rerun-if-changed=data");
+    println!("cargo::rerun-if-changed=gettext");
     println!("cargo::rerun-if-changed=po");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR は cargo が設定する"));
     let share = out.join("share");
@@ -28,6 +29,33 @@ fn main() {
     for name in ["meld-base", "meld-dark"] {
         let file = format!("{name}.style-scheme.xml");
         fs::copy(format!("data/styles/{file}.in"), styles.join(&file)).unwrap();
+    }
+
+    for dir in ["applications", "metainfo", "mime/packages"] {
+        fs::create_dir_all(share.join(dir)).unwrap();
+    }
+    let translate = |format: &str, template: &str, output: &str| {
+        Command::new("msgfmt")
+            .env("GETTEXTDATADIRS", "gettext")
+            .args([format, "--template", template, "-d", "po", "-o"])
+            .arg(share.join(output))
+            .status()
+            .is_ok_and(|status| status.success())
+    };
+    // Wayland ではアプリケーション ID、X11 では WM_CLASS により、ウィンドウと対応付けられる
+    let desktop = "applications/org.gnome.Meld.Rust.desktop";
+    assert!(translate(
+        "--desktop",
+        "data/org.gnome.Meld.desktop.in",
+        desktop
+    ));
+    let mime = "mime/packages/org.gnome.Meld.Rust.xml";
+    assert!(translate("--xml", "data/mime/org.gnome.Meld.xml.in", mime));
+    // 翻訳の適用に必要な metainfo の定義は、gettext の版により含まれない
+    let template = "data/resources/data/org.gnome.Meld.metainfo.xml.in";
+    let metainfo = "metainfo/org.gnome.Meld.Rust.metainfo.xml";
+    if !translate("--xml", template, metainfo) {
+        fs::copy(template, share.join(metainfo)).unwrap();
     }
 
     // msgfmt 用の ITS 定義は環境に依存するため、metainfo は未翻訳のまま埋め込む
