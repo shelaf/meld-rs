@@ -12,7 +12,7 @@ use crate::config;
 use crate::filters::{FilterEntry, FilterType};
 use crate::style;
 
-const SCHEMA_ID: &str = "org.gnome.meld";
+const SCHEMA_ID: &str = "org.gnome.meld.rust";
 
 mod imp {
     use std::sync::LazyLock;
@@ -59,7 +59,7 @@ thread_local! {
 }
 
 pub fn load_schema(id: &str) -> gio::Settings {
-    // インストール済みの Meld の版が異なるとキーが不足するため、同梱のスキーマを使用する
+    // インストールせずに実行できるように、同梱のスキーマを使用する
     let source = gio::SettingsSchemaSource::from_directory(
         config::data_dir(),
         gio::SettingsSchemaSource::default().as_ref(),

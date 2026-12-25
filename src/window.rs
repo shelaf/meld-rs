@@ -106,7 +106,7 @@ impl Window {
     }
 
     fn setup_state(&self) {
-        let settings = load_schema("org.gnome.meld.WindowState");
+        let settings = load_schema("org.gnome.meld.rust.WindowState");
         for (key, property) in [
             ("width", "default-width"),
             ("height", "default-height"),
