@@ -5,6 +5,9 @@
 // Meld の meld/recent.py と meld/ui/recentselector.py を Rust へ移植したもの
 
 use std::cell::RefCell;
+use std::fs;
+use std::io::{self, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -81,15 +84,22 @@ fn manager() -> gtk::RecentManager {
         .build()
 }
 
-fn write(kind: RecentType, files: &[gio::File]) -> Result<PathBuf, glib::Error> {
+fn write(kind: RecentType, files: &[gio::File]) -> io::Result<PathBuf> {
     let folder = folder();
-    std::fs::create_dir_all(&folder)
-        .map_err(|e| glib::Error::new(gio::IOErrorEnum::Failed, &e.to_string()))?;
-    let path = folder.join(format!("recent-{}.meldcmp", glib::uuid_string_random()));
-    let key_file = glib::KeyFile::new();
-    key_file.set_value(GROUP, "type", kind.name());
-    key_file.set_value(GROUP, "uris", &uris(files).join(";"));
-    key_file.save_to_file(&path)?;
+    fs::create_dir_all(&folder)?;
+    let letters = b"abcdefghijklmnopqrstuvwxyz0123456789_";
+    let name: String = (0..8)
+        .map(|_| letters[glib::random_int_range(0, letters.len() as i32) as usize] as char)
+        .collect();
+    let path = folder.join(format!("recent-{name}.meldcmp"));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)?;
+    // KeyFile で保存すると、「=」の前後の空白と末尾の空行が元の Meld と異なる
+    let uris = uris(files).join(";");
+    write!(file, "[{GROUP}]\ntype = {}\nuris = {uris}\n\n", kind.name())?;
     Ok(path)
 }
 

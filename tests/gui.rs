@@ -1017,7 +1017,23 @@ fn recent_comparisons(window: &Rc<Window>) {
             .extension()
             .is_some_and(|name| name == "meldcmp")
     };
-    assert_eq!(saved.flatten().filter(is_comparison).count(), 2);
+    let saved: Vec<_> = saved.flatten().filter(is_comparison).collect();
+    assert_eq!(saved.len(), 2);
+    // ファイル名の長さと書式は、元の Meld と同じになる
+    let mut contents: Vec<_> = saved
+        .iter()
+        .map(|entry| fs::read_to_string(entry.path()).unwrap())
+        .collect();
+    contents.sort();
+    assert_eq!(
+        contents[0],
+        "[Comparison]\ntype = File\nuris = file:///none/l/first;file:///none/r/first\n\n"
+    );
+    assert!(
+        saved
+            .iter()
+            .all(|entry| entry.file_name().len() == "recent-04fby6a7.meldcmp".len())
+    );
     assert!(data.join("meld-rs/recent.xbel").exists());
     assert!(!data.join("meld").exists() && !data.join("recently-used.xbel").exists());
 
