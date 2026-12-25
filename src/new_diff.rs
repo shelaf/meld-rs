@@ -152,10 +152,11 @@ impl Chooser {
             .iter()
             .flatten()
             .next()
-            .and_then(|file| file.parent());
+            .and_then(|file| file.parent())
+            .unwrap_or_else(|| gio::File::for_path(glib::home_dir()));
         match &known {
             Some(file) => dialog.set_initial_file(Some(file)),
-            None => dialog.set_initial_folder(sibling.as_ref()),
+            None => dialog.set_initial_folder(Some(&sibling)),
         }
         let window = button.root().and_downcast::<gtk::Window>();
         let selected = if self.kind == RecentType::File {

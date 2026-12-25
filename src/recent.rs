@@ -127,7 +127,10 @@ pub fn add(kind: RecentType, files: &[gio::File]) {
     };
     let names: Vec<String> = files.iter().map(|file| file.parse_name().into()).collect();
     let display_name = match names.as_slice() {
-        [name] => format!("{} {}", gettext("Version control:"), name),
+        [_] => {
+            let path = files::home_relative(&files[0]);
+            format!("{} {path}", gettext("Version control:"))
+        }
         _ => shorten_names(&names).join(" : "),
     };
     let executable = std::env::current_exe().unwrap_or_default();

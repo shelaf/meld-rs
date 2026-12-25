@@ -171,8 +171,8 @@ impl Window {
                 };
                 let files: Vec<_> = list.files().into_iter().map(Some).collect();
                 glib::spawn_future_local(async move {
-                    if let Err(e) = window.open(files, DiffOptions::default(), true).await {
-                        dialogs::error(&window.window, &gettext("Couldn’t open comparison"), &e);
+                    if let Err(e) = window.open(files, DiffOptions::default(), false).await {
+                        glib::g_warning!("meld", "{e}");
                     }
                 });
                 true
@@ -321,6 +321,11 @@ impl Window {
             .map(|doc| doc.base().progress.borrow().clone())
             .find(|text| !text.is_empty());
         let spinner: gtk::Spinner = self.object("spinner");
+        // SSH による X11 の転送では、アニメーションの負荷が大きい
+        let is_remote = ["DISPLAY", "SSH_CONNECTION"]
+            .iter()
+            .all(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()));
+        let busy = busy && !is_remote;
         spinner.set_visible(busy);
         spinner.set_spinning(busy);
         spinner.set_tooltip_text(progress.as_deref());

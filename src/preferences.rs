@@ -15,7 +15,6 @@ use adw::prelude::*;
 use gettextrs::gettext;
 use gtk::{gdk, gio, glib};
 use sourceview5 as gsv;
-use sourceview5::prelude::*;
 
 use crate::config::RESOURCE_BASE;
 use crate::filters::{FilterType, compile};
@@ -258,32 +257,36 @@ fn setup_choices(builder: &gtk::Builder) {
         let (labels, values): (Vec<String>, Vec<glib::Variant>) = choices.into_iter().unzip();
         let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
         row.set_model(Some(&gtk::StringList::new(&labels)));
-        let current = settings().value(key);
+        let known = values.clone();
         // 一覧にない値が設定されている場合は、変更されるまでその値を維持する
-        let index = values.iter().position(|value| *value == current);
-        row.set_selected(index.map_or(gtk::INVALID_LIST_POSITION, |index| index as u32));
-        row.connect_selected_notify(move |row| {
-            if let Some(value) = values.get(row.selected() as usize)
-                && let Err(e) = settings().set_value(key, value)
-            {
-                glib::g_warning!("meld", "{key}: {e}");
-            }
-        });
+        settings()
+            .bind(key, &row, "selected")
+            .mapping(move |current, _| {
+                let index = known.iter().position(|value| value == current);
+                let index = index.map_or(gtk::INVALID_LIST_POSITION, |index| index as u32);
+                Some(index.to_value())
+            })
+            .set_mapping(move |selected, _| {
+                values.get(selected.get::<u32>().ok()? as usize).cloned()
+            })
+            .build();
     }
 }
 
 fn setup_scheme(builder: &gtk::Builder) {
     let button: gsv::StyleSchemeChooserButton =
         builder.object("style_scheme_chooser_button").unwrap();
-    let id = settings().string("style-scheme");
-    if let Some(scheme) = gsv::StyleSchemeManager::default().scheme(&id) {
-        button.set_style_scheme(&scheme);
-    }
-    button.connect_style_scheme_notify(|button| {
-        if let Err(e) = settings().set_string("style-scheme", &button.style_scheme().id()) {
-            glib::g_warning!("meld", "{e}");
-        }
-    });
+    settings()
+        .bind("style-scheme", &button, "style-scheme")
+        .mapping(|id, _| {
+            let scheme = gsv::StyleSchemeManager::default().scheme(id.str()?);
+            scheme.map(|scheme| scheme.to_value())
+        })
+        .set_mapping(|scheme, _| {
+            let scheme = scheme.get::<gsv::StyleScheme>().ok()?;
+            Some(scheme.id().to_variant())
+        })
+        .build();
 }
 
 pub fn filter_list(key: &'static str, filter_type: FilterType) -> gtk::Box {

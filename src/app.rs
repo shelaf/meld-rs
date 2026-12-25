@@ -4,7 +4,7 @@
 // Meld の meld/meldapp.py と meld/accelerators.py を Rust へ移植したもの
 
 use std::cell::{Cell, RefCell};
-use std::ffi::{c_int, c_uint};
+use std::ffi::{c_int, c_uint, c_ulong};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -24,6 +24,12 @@ use crate::vc;
 use crate::widgets;
 use crate::window::Window;
 
+/// 対処できない GTK などの警告は表示しない
+const SILENCED_MESSAGES: [&str; 3] = [
+    "Drawing a gadget with negative dimensions",
+    "resource overlay",
+    "Vulkan: Loader Message:",
+];
 /// コマンドラインの指定に誤りがある場合の終了コード
 const USAGE_ERROR: u8 = 2;
 const SIGINT: c_int = 2;
@@ -100,6 +106,25 @@ unsafe extern "C" {
         handler: glib::ffi::GSourceFunc,
         data: glib::ffi::gpointer,
     ) -> c_uint;
+    fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
+}
+
+/// 端末の列数。端末ではない場合は80
+fn terminal_width() -> usize {
+    const TIOCGWINSZ: c_ulong = 0x5413;
+    let columns = std::env::var("COLUMNS").ok();
+    if let Some(columns) = columns.and_then(|c| c.parse().ok()).filter(|&c| c > 2) {
+        return columns;
+    }
+    // 行数、列数、幅と高さのピクセル数
+    let mut size = [0u16; 4];
+    // SAFETY: size は、TIOCGWINSZ が書き込む winsize 構造体と同じ大きさである
+    let result = unsafe { ioctl(1, TIOCGWINSZ, size.as_mut_ptr()) };
+    if result == 0 && size[1] > 2 {
+        size[1].into()
+    } else {
+        80
+    }
 }
 
 unsafe extern "C" fn quit(_data: glib::ffi::gpointer) -> glib::ffi::gboolean {
@@ -110,6 +135,14 @@ unsafe extern "C" fn quit(_data: glib::ffi::gpointer) -> glib::ffi::gboolean {
 }
 
 pub fn run() -> glib::ExitCode {
+    glib::log_set_writer_func(|level, fields| {
+        let message = fields.iter().find(|field| field.key() == "MESSAGE");
+        let message = message.and_then(|field| field.value_str()).unwrap_or("");
+        if SILENCED_MESSAGES.iter().any(|text| message.contains(text)) {
+            return glib::LogWriterOutput::Handled;
+        }
+        glib::log_writer_default(level, fields)
+    });
     let app = adw::Application::builder()
         .application_id(APPLICATION_ID)
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
@@ -259,7 +292,7 @@ impl App {
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
         match cli::parse(&args) {
-            Ok(Request::Help) => command_line.print_literal(&cli::help()),
+            Ok(Request::Help) => command_line.print_literal(&cli::help(terminal_width() - 2)),
             Ok(Request::Version) => {
                 command_line.print_literal(&format!("meld {}\n", env!("CARGO_PKG_VERSION")));
             }
@@ -291,19 +324,22 @@ impl App {
 
     /// 既に起動している場合は、--newtab の指定がない限り新しいウィンドウで開く
     async fn open(self: &Rc<Self>, command_line: &gio::ApplicationCommandLine, options: Options) {
-        let reused = self
-            .active_window()
-            .filter(|_| !command_line.is_remote() || options.new_tab);
-        let window = reused.unwrap_or_else(|| self.new_window());
         let saved = options
             .files
             .first()
             .filter(|file| options.files.len() == 1 && file.ends_with(".meldcmp"));
-        let mut errors = Vec::new();
-        if let Some(path) = options.comparison_file.as_ref().or(saved) {
-            match window.open_recent(&command_line.create_file_for_arg(expand_home(path))) {
+        let saved = options.comparison_file.as_ref().or(saved).cloned();
+        let reused = self
+            .active_window()
+            .filter(|_| !command_line.is_remote() || options.new_tab || saved.is_some());
+        let is_reused = reused.is_some() && command_line.is_remote();
+        let window = reused.unwrap_or_else(|| self.new_window());
+        let mut error = None;
+        let mut is_opened = false;
+        if let Some(path) = saved {
+            match window.open_recent(&command_line.create_file_for_arg(expand_home(&path))) {
                 Ok(doc) => self.wait_for(&window, &doc, command_line),
-                Err(e) => errors.push(e),
+                Err(e) => error = Some(e),
             }
         } else {
             let mut comparisons = options.diffs;
@@ -323,7 +359,7 @@ impl App {
                         .output
                         .as_ref()
                         .filter(|_| index == 0)
-                        .map(|path| command_line.create_file_for_arg(path)),
+                        .and_then(|path| file_for_arg(command_line, path).ok().flatten()),
                     meta: None,
                 };
                 let opened = match files {
@@ -336,6 +372,7 @@ impl App {
                     Ok(files) => window.open(files, diff_options, index == 0).await,
                     Err(e) => Err(e),
                 };
+                is_opened |= opened.is_ok();
                 match opened {
                     Ok(Some(doc)) if index == 0 => {
                         if !options.labels.is_empty() {
@@ -346,17 +383,21 @@ impl App {
                         }
                     }
                     Ok(_) => {}
-                    Err(e) => errors.push(e),
+                    Err(e) => error = Some(e),
                 }
             }
         }
 
-        if let Some(error) = errors.first() {
-            self.fail(command_line, error);
-            if window.is_empty() {
-                window.window.destroy();
+        if let Some(error) = error {
+            if !is_opened {
+                self.fail(command_line, &error);
+                // 起動中のウィンドウは変更しない
+                if !is_reused {
+                    window.window.destroy();
+                }
                 return;
             }
+            command_line.printerr_literal(&format!("{error}\n"));
         }
         if window.is_empty() {
             window.new_tab();

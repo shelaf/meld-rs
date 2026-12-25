@@ -15,6 +15,7 @@ install -Dm755 target/release/meld "$prefix/bin/meld"
 mkdir -p "$share"
 cp -r "$out/share/." "$share/"
 install -Dm644 data/meld.1 "$share/man/man1/meld.1"
+install -Dm644 COPYING "$share/meld/COPYING"
 for icon in scalable/apps/io.github.shelaf.MeldRs.svg symbolic/apps/io.github.shelaf.MeldRs-symbolic.svg; do
     install -Dm644 "data/icons/hicolor/$icon" "$share/icons/hicolor/$icon"
 done

@@ -5,6 +5,8 @@
 
 use gettextrs::gettext;
 
+use crate::commit::wrap_lines;
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Options {
     pub files: Vec<String>,
@@ -43,16 +45,19 @@ fn is_option(arg: &str) -> bool {
 
 /// 一意に定まる範囲で省略された名前を補う
 fn expand_long(name: &str) -> Result<&'static str, String> {
-    let mut matches = LONG_OPTIONS
-        .into_iter()
-        .filter(|option| option.starts_with(name));
     if let Some(exact) = LONG_OPTIONS.into_iter().find(|option| *option == name) {
         return Ok(exact);
     }
-    match (matches.next(), matches.next()) {
-        (Some(option), None) => Ok(option),
-        (None, _) => Err(gettext("no such option: %s").replace("%s", name)),
-        (Some(_), Some(_)) => Err(gettext("ambiguous option: %s").replace("%s", name)),
+    let matches: Vec<&str> = LONG_OPTIONS
+        .into_iter()
+        .filter(|option| option.starts_with(name))
+        .collect();
+    match matches.as_slice() {
+        [option] => Ok(option),
+        [] => Err(gettext("no such option: %s").replace("%s", name)),
+        _ => Err(gettext("ambiguous option: %s (%s?)")
+            .replacen("%s", name, 1)
+            .replacen("%s", &matches.join(", "), 1)),
     }
 }
 
@@ -84,7 +89,7 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
             inline
                 .take()
                 .or_else(|| rest.pop_front())
-                .ok_or_else(|| gettext("%s option requires an argument").replace("%s", &name))
+                .ok_or_else(|| format!("{name} option requires 1 argument"))
         };
         match name.as_str() {
             "-L" | "--label" => options.labels.push(value()?),
@@ -97,8 +102,9 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
                 }
                 options.diffs.push(rest.drain(..count).collect());
             }
-            "-h" | "--help" => return Ok(Request::Help),
-            "--version" => return Ok(Request::Version),
+            "-h" | "--help" if inline.is_none() => return Ok(Request::Help),
+            "--version" if inline.is_none() => return Ok(Request::Version),
+            "--help" | "--version" => {}
             "-n" | "--newtab" => options.new_tab = true,
             "-a" | "--auto-compare" => options.auto_compare = true,
             "--auto-merge" => options.auto_merge = true,
@@ -106,8 +112,11 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
             "-u" | "--unified" => {}
             _ => return Err(gettext("no such option: %s").replace("%s", &name)),
         }
+        if inline.is_some() && arg.starts_with("--") {
+            return Err(gettext("%s option does not take a value").replace("%s", &name));
+        }
         // 引数のない1文字のオプションは、-na のように連結できる
-        if let Some(remainder) = inline.filter(|_| !arg.starts_with("--")) {
+        if let Some(remainder) = inline {
             rest.push_front(format!("-{remainder}"));
         }
     }
@@ -148,15 +157,18 @@ pub fn usage() -> String {
     for (args, description) in rows {
         text += &format!("  meld {args:width$} {description}\n");
     }
+    text.push('\n');
     text + gettext(
         "\n\nFor file comparisons, the special argument @blank may be used instead of\na <file> \
          argument to create a blank pane.",
     )
-    .trim_start_matches('\n')
+    // 直前の行の末尾で改行している
+    .trim_start_matches("\n\n")
         + "\n"
 }
 
-pub fn help() -> String {
+/// columns は端末の幅
+pub fn help(columns: usize) -> String {
     let options = [
         (
             "--version",
@@ -191,14 +203,30 @@ pub fn help() -> String {
         ),
     ];
     let mut text = format!(
-        "{}\n{}\n\n",
+        "{}\n{}\n\n{}\n",
         usage(),
-        gettext("Meld is a file and directory comparison tool.")
+        wrap_lines(
+            &gettext("Meld is a file and directory comparison tool."),
+            columns
+        )
+        .join("\n"),
+        gettext("Options:"),
     );
+    const INDENT: usize = 24;
+    let width = columns.saturating_sub(INDENT).max(11);
     for (name, description) in options {
-        text += &format!("  {name:35} {description}\n");
+        // 長い名前の場合は、説明を次の行から始める
+        let mut name = format!("  {name}");
+        if name.len() + 2 > INDENT {
+            text += &format!("{name}\n");
+            name.clear();
+        }
+        for line in wrap_lines(&description, width) {
+            text += &format!("{name:INDENT$}{line}\n");
+            name.clear();
+        }
     }
-    text
+    text + "\n"
 }
 
 #[cfg(test)]
@@ -243,6 +271,9 @@ mod tests {
             "--auto",
             "-x",
             "-L",
+            "--newtab=x",
+            "--diff=x a",
+            "--help=x",
         ] {
             assert!(parse_args(args).is_err(), "{args}");
         }
