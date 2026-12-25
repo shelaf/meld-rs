@@ -61,7 +61,8 @@ mod imp {
             if orientation == gtk::Orientation::Vertical {
                 return (0, 0, -1, -1);
             }
-            let width = self.layout(&"9".repeat(self.digits.get())).pixel_size().0 + 2 * XPAD;
+            let layout = self.layout(&"9".repeat(self.digits.get()));
+            let width = layout.size().0 / pango::SCALE + 2 * XPAD;
             (width, width, -1, -1)
         }
     }
@@ -99,6 +100,7 @@ mod imp {
                 };
                 let line = line as usize;
                 if chunk.start_a == chunk.end_a {
+                    edge(y);
                     edge(y + 1.0);
                 } else {
                     let fill = if current {

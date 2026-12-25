@@ -70,6 +70,20 @@ meld-gutter-line-renderer {
     font-weight: normal;
 }
 
+/* テーマの .linked の規則は直下の menubutton だけを対象とするため、同じ内容を指定する */
+.linked > path-label:dir(ltr):not(:first-child) > menubutton > button,
+.linked > path-label:dir(rtl):not(:last-child) > menubutton > button {
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 0;
+    margin-left: -1px;
+}
+
+.linked > path-label:dir(ltr):not(:last-child) > menubutton > button,
+.linked > path-label:dir(rtl):not(:first-child) > menubutton > button {
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 0;
+}
+
 .path-label-label {
     font-weight: normal;
 }

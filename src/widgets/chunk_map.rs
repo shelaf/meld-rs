@@ -202,11 +202,20 @@ mod imp {
             let height = f64::from(map.height()) * self.height_scale();
             let location = y / height * (adjustment.upper() - adjustment.lower());
             let centered = location - adjustment.page_size() / 2.0;
-            if !animate {
+            if let Some(view) = map.textview() {
+                // 折り返した行では、行の先頭ではなく指定した段へ移動する
+                let Some(mut iter) = view.iter_at_location(0, location as i32) else {
+                    return;
+                };
+                if animate {
+                    view.scroll_to_iter(&mut iter, 0.0, true, 1.0, 0.5);
+                    return;
+                }
+                let area = view.iter_location(&iter);
+                let middle = f64::from(area.height()) / 2.0 - adjustment.page_size() / 2.0;
+                adjustment.set_value(f64::from(area.y()) + middle.trunc());
+            } else if !animate {
                 adjustment.set_value(centered);
-            } else if let Some(view) = map.textview() {
-                let (mut iter, _) = view.line_at_y(location as i32);
-                view.scroll_to_iter(&mut iter, 0.0, true, 1.0, 0.5);
             } else if let Some(tree) = map.treeview() {
                 tree.scroll_to_point(-1, centered as i32);
             }

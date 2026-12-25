@@ -92,10 +92,9 @@ mod imp {
             let bar = self.obj();
             let manager = gsv::LanguageManager::default();
             let ids = manager.language_ids();
-            let mut languages: Vec<Option<gsv::Language>> =
-                ids.iter().map(|id| manager.language(id)).collect();
-            languages.sort_by_key(|language| language_label(language.as_ref()).to_lowercase());
-            languages.insert(0, None);
+            let languages: Vec<Option<gsv::Language>> = std::iter::once(None)
+                .chain(ids.iter().map(|id| manager.language(id)))
+                .collect();
             let names: Vec<String> = languages
                 .iter()
                 .map(|l| language_label(l.as_ref()))
@@ -109,8 +108,9 @@ mod imp {
                     bar,
                     #[upgrade_or_default]
                     move || {
-                        let current = bar.imp().language.borrow();
-                        keys.iter().position(|language| *language == *current)
+                        let current = bar.imp().language.borrow().clone()?;
+                        keys.iter()
+                            .position(|language| language.as_ref() == Some(&current))
                     }
                 ),
                 glib::clone!(

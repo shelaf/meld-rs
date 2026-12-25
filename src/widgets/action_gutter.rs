@@ -249,8 +249,11 @@ mod imp {
                 _ => 0.0,
             };
             if alpha > 0.0 {
-                snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(*area, 4.0));
-                snapshot.append_color(&gutter.color().with_alpha(alpha), area);
+                // libadwaita のボタンと同じ形と色
+                let color = gutter.color();
+                let radius = (area.width().min(area.height()) / 2.0).min(9.0);
+                snapshot.push_rounded_clip(&gsk::RoundedRect::from_rect(*area, radius));
+                snapshot.append_color(&color.with_alpha(color.alpha() * alpha), area);
                 snapshot.pop();
             }
             let icon = match (mode, gutter.points_left()) {

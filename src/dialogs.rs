@@ -4,9 +4,12 @@ use gettextrs::gettext;
 use gtk::{gio, glib};
 
 pub fn error(parent: &impl IsA<gtk::Widget>, primary: &str, secondary: &str) {
-    let dialog = adw::AlertDialog::new(Some(primary), Some(secondary));
-    dialog.add_response("close", &gettext("_Close"));
-    dialog.present(Some(parent));
+    let window = parent.root().and_downcast::<gtk::Window>();
+    gtk::AlertDialog::builder()
+        .message(primary)
+        .detail(secondary)
+        .build()
+        .show(window.as_ref());
 }
 
 /// 実行するかどうかを確認する
@@ -18,13 +21,15 @@ pub async fn confirm(
     destructive: bool,
 ) -> bool {
     let dialog = adw::AlertDialog::new(Some(primary), Some(secondary));
-    dialog.add_response("cancel", &gettext("_Cancel"));
+    dialog.add_response(
+        "cancel",
+        &gettext(if destructive { "_Cancel" } else { "Cancel" }),
+    );
     dialog.add_response("accept", action);
     if destructive {
         dialog.set_response_appearance("accept", adw::ResponseAppearance::Destructive);
         dialog.set_default_response(Some("cancel"));
     } else {
-        dialog.set_response_appearance("accept", adw::ResponseAppearance::Suggested);
         dialog.set_default_response(Some("accept"));
     }
     dialog.set_close_response("cancel");

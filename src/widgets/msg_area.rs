@@ -46,12 +46,12 @@ glib::wrapper! {
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget, gtk::Orientable;
 }
 
-fn label(markup: &str) -> gtk::Label {
+fn label(markup: &str, wrap_mode: pango::WrapMode) -> gtk::Label {
     gtk::Label::builder()
         .label(markup)
         .use_markup(true)
         .wrap(true)
-        .wrap_mode(pango::WrapMode::WordChar)
+        .wrap_mode(wrap_mode)
         .xalign(0.0)
         .selectable(true)
         .hexpand(true)
@@ -98,15 +98,11 @@ impl MsgArea {
         }
         let texts = gtk::Box::new(gtk::Orientation::Vertical, 6);
         texts.set_valign(gtk::Align::Center);
-        texts.append(&label(&format!(
-            "<b>{}</b>",
-            glib::markup_escape_text(primary)
-        )));
+        let markup = format!("<b>{}</b>", glib::markup_escape_text(primary));
+        texts.append(&label(&markup, pango::WrapMode::WordChar));
         if let Some(secondary) = secondary.filter(|text| !text.is_empty()) {
-            texts.append(&label(&format!(
-                "<small>{}</small>",
-                glib::markup_escape_text(secondary)
-            )));
+            let markup = format!("<small>{}</small>", glib::markup_escape_text(secondary));
+            texts.append(&label(&markup, pango::WrapMode::Word));
         }
         content.append(&texts);
         bar.add_child(&content);

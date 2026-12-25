@@ -349,7 +349,15 @@ fn swap_with_empty_pane(window: &Rc<Window>, folder: &Path) {
     // 空のペインに未保存の内容がある場合は、失われないように入れ替えない
     editor(&page.child(), 1).unwrap().buffer().set_text("new");
     WidgetExt::activate_action(&page.child(), "view.swap-2-panes", None).unwrap();
-    dialog(window).force_close();
+    let confirmation = || {
+        let windows = gtk::Window::list_toplevels().into_iter();
+        windows
+            .filter_map(|window| window.downcast::<gtk::MessageDialog>().ok())
+            .find(|dialog| dialog.is_visible())
+    };
+    wait("破棄の確認", || confirmation().is_some());
+    confirmation().unwrap().response(gtk::ResponseType::Cancel);
+    wait("確認の終了", || confirmation().is_none());
     assert_eq!(state()[1].0, "new");
     // 取り消した後は、再び入れ替えられる
     editor(&page.child(), 1).unwrap().grab_focus();
@@ -569,7 +577,7 @@ fn slow_comparison(window: &Rc<Window>, folder: &Path) {
     assert!(start.elapsed() < Duration::from_millis(500));
     assert!(doc.base().is_busy() && !is_editable());
     doc.stop();
-    assert!(!doc.base().is_busy());
+    wait("停止", || !doc.base().is_busy());
     run(&doc, "refresh");
     wait_idle(&doc);
     assert!(is_editable());

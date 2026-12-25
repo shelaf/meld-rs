@@ -211,6 +211,13 @@ fn set_candidate_encodings(loader: &gsv::FileLoader, encodings: &[gsv::Encoding]
     }
 }
 
+/// 押されている修飾キー
+#[derive(Clone, Copy, Default)]
+struct Modifiers {
+    shift: bool,
+    control: bool,
+}
+
 #[derive(Clone, Copy, Default)]
 struct Cursor {
     pane: usize,
@@ -262,6 +269,7 @@ pub struct FileDiff {
     cursor: Cell<Cursor>,
     /// 最後にフォーカスのあったペイン
     focus: Cell<Option<usize>>,
+    modifiers: Cell<Modifiers>,
     /// 編集を比較結果と履歴へ反映する。読み込み中は無効にする
     live: Cell<bool>,
     replaying: Cell<bool>,
@@ -333,7 +341,7 @@ impl Doc for FileDiff {
         // 読み込みを中断すると、途中までの内容が残る
         if !self.is_loading() {
             self.first_compare.set(false);
-            self.base.stop();
+            self.base.stop_current();
         }
     }
 
@@ -426,6 +434,7 @@ impl FileDiff {
             middle_saved: Cell::default(),
             cursor: Cell::default(),
             focus: Cell::default(),
+            modifiers: Cell::default(),
             live: Cell::new(true),
             replaying: Cell::default(),
             first_compare: Cell::default(),
@@ -474,7 +483,7 @@ impl FileDiff {
                 }
             }),
             ("open-external", |d| {
-                if let Some(file) = d.focused_file() {
+                if let Some(file) = d.focus.get().and_then(|pane| d.infos[pane].file()) {
                     files::open_external(&file, d.cursor.get().line + 1, &d.root);
                 }
             }),
@@ -516,10 +525,10 @@ impl FileDiff {
             ("find", |d| d.start_find(false)),
             ("find-replace", |d| d.start_find(true)),
             ("find-next", |d| {
-                d.find_bar.find_again(d.pane().unwrap_or(0), false)
+                d.find_bar.find_again(d.focus.get().unwrap_or(0), false)
             }),
             ("find-previous", |d| {
-                d.find_bar.find_again(d.pane().unwrap_or(0), true)
+                d.find_bar.find_again(d.focus.get().unwrap_or(0), true)
             }),
             ("go-to-line", |d| {
                 if let Some(pane) = d.pane() {
@@ -723,16 +732,25 @@ impl FileDiff {
         focus.connect_leave(glib::clone!(
             #[weak]
             diff,
-            move |_| diff.set_action_mode(ActionMode::Replace)
+            move |_| {
+                diff.modifiers.take();
+                diff.update_action_mode();
+                diff.update_save_actions();
+            }
         ));
         view.add_controller(focus);
 
         let keys = gtk::EventControllerKey::new();
         // 修飾キーの状態はキーの押下前の値が届くことがあるため、キー自体を判定する
-        let mode = |key| match key {
-            gdk::Key::Shift_L | gdk::Key::Shift_R => Some(ActionMode::Delete),
-            gdk::Key::Control_L | gdk::Key::Control_R => Some(ActionMode::Insert),
-            _ => None,
+        let set_modifier = |diff: &Self, key, pressed| {
+            let mut modifiers = diff.modifiers.get();
+            match key {
+                gdk::Key::Shift_L | gdk::Key::Shift_R => modifiers.shift = pressed,
+                gdk::Key::Control_L | gdk::Key::Control_R => modifiers.control = pressed,
+                _ => return,
+            }
+            diff.modifiers.set(modifiers);
+            diff.update_action_mode();
         };
         keys.connect_key_pressed(glib::clone!(
             #[weak]
@@ -740,9 +758,7 @@ impl FileDiff {
             #[upgrade_or]
             glib::Propagation::Proceed,
             move |_, key, _, _| {
-                if let Some(mode) = mode(key) {
-                    diff.set_action_mode(mode);
-                }
+                set_modifier(&diff, key, true);
                 if key == gdk::Key::Escape {
                     diff.find_bar.hide();
                 }
@@ -752,11 +768,7 @@ impl FileDiff {
         keys.connect_key_released(glib::clone!(
             #[weak]
             diff,
-            move |_, key, _, _| {
-                if mode(key).is_some() {
-                    diff.set_action_mode(ActionMode::Replace);
-                }
-            }
+            move |_, key, _, _| set_modifier(&diff, key, false)
         ));
         view.add_controller(keys);
 
@@ -774,7 +786,8 @@ impl FileDiff {
                     let Ok(list) = value.get::<gdk::FileList>() else {
                         return false;
                     };
-                    diff.drop_files(pane, list.files())
+                    diff.drop_files(pane, list.files());
+                    true
                 }
             ));
             widget.add_controller(target);
@@ -866,7 +879,12 @@ impl FileDiff {
         bar.connect_go_to_line(glib::clone!(
             #[weak]
             diff,
-            move |line| diff.move_cursor(pane, line, false)
+            move |line| {
+                let cursor = diff.cursor.get();
+                if (cursor.pane, cursor.line) != (pane, line) {
+                    diff.move_cursor(pane, line, false);
+                }
+            }
         ));
         self.open_buttons[pane].connect_selected(glib::clone!(
             #[weak]
@@ -914,15 +932,23 @@ impl FileDiff {
         }
     }
 
-    /// 操作の対象とするペイン。メニューの表示中は、表示前のペインとする
+    /// 操作の対象とするペイン。メニューの操作では、表示前のペインとする
     fn pane(&self) -> Option<usize> {
-        self.views
-            .iter()
-            .position(|view| view.is_focus())
-            .or(self.focus.get())
+        let focused = self.views.iter().position(|view| view.is_focus());
+        let is_menu = |widget: gtk::Widget| {
+            widget.is::<gtk::PopoverMenu>()
+                || widget.ancestor(gtk::PopoverMenu::static_type()).is_some()
+        };
+        let focus = self.root.root().and_then(|root| root.focus());
+        focused.or(self.focus.get().filter(|_| focus.is_none_or(is_menu)))
     }
 
-    fn set_action_mode(&self, mode: ActionMode) {
+    fn update_action_mode(&self) {
+        let mode = match self.modifiers.get() {
+            Modifiers { shift: true, .. } => ActionMode::Delete,
+            Modifiers { control: true, .. } => ActionMode::Insert,
+            _ => ActionMode::Replace,
+        };
         for (gutter, ..) in &self.gutters {
             gutter.set_mode(mode);
         }
@@ -1151,7 +1177,7 @@ impl FileDiff {
 
     /// offset だけ右のペインの対応する行へカーソルを移動する
     fn move_pane(&self, offset: usize) {
-        let Some(pane) = self.pane() else { return };
+        let pane = self.pane().unwrap_or(self.num_panes - 1);
         let new_pane = (pane + offset) % self.num_panes;
         let line = self.corresponding_line(
             self.comparison.current_chunk.get(),
@@ -1225,10 +1251,11 @@ impl FileDiff {
     }
 
     fn start_find(&self, replace: bool) {
-        let pane = self.pane().unwrap_or(0);
+        let pane = self.focus.get().unwrap_or(0);
         let buffer = &self.buffers[pane];
         let selected = buffer
             .selection_bounds()
+            .filter(|_| self.pane().is_some())
             .map(|(start, end)| buffer.text(&start, &end, false));
         self.find_bar.start(pane, replace, selected.as_deref());
     }
@@ -1238,7 +1265,7 @@ impl FileDiff {
 impl FileDiff {
     /// カーソルのある変更を direction 側のペインとの組で返す。値は (元, 先, 変更)
     fn action_chunk(&self, direction: isize, pull: bool) -> Option<(usize, usize, DiffChunk)> {
-        let pane = self.pane()?;
+        let pane = self.focus.get()?;
         let other = pane
             .checked_add_signed(direction)
             .filter(|&p| p < self.num_panes)?;
@@ -1349,7 +1376,7 @@ impl FileDiff {
     }
 
     fn pull_all(&self, direction: isize) {
-        let Some(to) = self.pane() else { return };
+        let Some(to) = self.focus.get() else { return };
         let Some(from) = to
             .checked_add_signed(direction)
             .filter(|&p| p < self.num_panes)
@@ -1534,6 +1561,7 @@ impl FileDiff {
         if let Ok(diffs) = result.recv_timeout(COMPARE_WAIT) {
             self.finish_compare(diffs);
             self.set_live(true);
+            self.detect_languages();
             return;
         }
         let Some(this) = self.this.upgrade() else {
@@ -1548,6 +1576,7 @@ impl FileDiff {
                 return;
             }
             diff.set_live(true);
+            diff.detect_languages();
             if let Some(pane) = focus {
                 diff.views[pane].grab_focus();
             }
@@ -1628,6 +1657,20 @@ impl FileDiff {
         }
     }
 
+    fn detect_languages(&self) {
+        let languages: Vec<Option<gsv::Language>> = self
+            .infos
+            .iter()
+            .map(|info| guess_language(&info.file()?))
+            .collect();
+        let known: Vec<&gsv::Language> = languages.iter().flatten().collect();
+        // 判定できた言語が1種類だけの場合は、残りも同じ言語とみなす
+        let common = known.first().filter(|_| all_same(&known)).copied();
+        for (buffer, language) in self.buffers.iter().zip(&languages) {
+            buffer.set_language(common.or(language.as_ref()));
+        }
+    }
+
     /// すべてのファイルを読み込んだ後の最初の比較
     async fn compare_loaded(&self) {
         self.first_compare.set(true);
@@ -1657,19 +1700,7 @@ impl FileDiff {
             return;
         }
         self.set_live(true);
-
-        let languages: Vec<Option<gsv::Language>> = self
-            .infos
-            .iter()
-            .map(|info| guess_language(&info.file()?))
-            .collect();
-        let known: Vec<&gsv::Language> = languages.iter().flatten().collect();
-        // 判定できた言語が1種類だけの場合は、残りも同じ言語とみなす
-        let common = known.first().filter(|_| all_same(&known)).copied();
-        for (buffer, language) in self.buffers.iter().zip(&languages) {
-            buffer.set_language(common.or(language.as_ref()));
-        }
-
+        self.detect_languages();
         self.views[usize::from(self.num_panes > 1)].grab_focus();
         self.update_merge_actions();
         let target = {
@@ -1852,44 +1883,53 @@ impl FileDiff {
         }
     }
 
-    fn show_all(
+    /// いずれかのボタンを押すと、すべてのペインのメッセージを消去する
+    fn show_message(
         &self,
-        id: MessageId,
+        pane: usize,
+        icon: Option<&str>,
         primary: &str,
         secondary: Option<&str>,
-        action: Option<&str>,
-        run: impl Fn(&Self) + Clone + 'static,
+        buttons: &[(&str, gtk::ResponseType)],
+        run: impl Fn(&Self) + 'static,
     ) {
-        let hide = gettext("Hi_de");
-        let mut buttons = vec![(&*hide, gtk::ResponseType::Close)];
-        buttons.extend(action.map(|action| (action, gtk::ResponseType::Ok)));
-        for area in &self.msg_areas {
-            let (this, run) = (self.this.clone(), run.clone());
-            area.show(None, primary, secondary, &buttons, move |response| {
-                let Some(diff) = this.upgrade() else { return };
-                diff.msg_areas.iter().for_each(MsgArea::clear);
-                if response == gtk::ResponseType::Ok {
-                    run(&diff);
-                }
-            });
-            area.set_id(id);
-        }
+        let this = self.this.clone();
+        self.msg_areas[pane].show(icon, primary, secondary, buttons, move |response| {
+            let Some(diff) = this.upgrade() else { return };
+            diff.msg_areas.iter().for_each(MsgArea::clear);
+            if response == gtk::ResponseType::Ok {
+                run(&diff);
+            }
+        });
     }
 
     fn show_highlighting_prompt(&self) {
-        self.show_all(
-            MessageId::SlowHighlight,
-            &gettext("Change highlighting incomplete"),
-            Some(&gettext(
-                "Some changes were not highlighted because they were too large. You can force Meld \
-                 to take longer to highlight larger changes, though this may be slow.",
-            )),
-            Some(&gettext("_Keep highlighting")),
-            |diff| {
-                diff.force_highlight.set(true);
-                diff.refresh();
-            },
-        );
+        for (pane, area) in self.msg_areas.iter().enumerate() {
+            // 同じアクセスキーは、最初のペインだけに割り当てる
+            let keep = if pane == 0 {
+                gettext("_Keep highlighting")
+            } else {
+                gettext("Keep highlighting")
+            };
+            self.show_message(
+                pane,
+                None,
+                &gettext("Change highlighting incomplete"),
+                Some(&gettext(
+                    "Some changes were not highlighted because they were too large. You can force \
+                     Meld to take longer to highlight larger changes, though this may be slow.",
+                )),
+                &[
+                    (&gettext("Hi_de"), gtk::ResponseType::Close),
+                    (&keep, gtk::ResponseType::Ok),
+                ],
+                |diff| {
+                    diff.force_highlight.set(true);
+                    diff.refresh();
+                },
+            );
+            area.set_id(MessageId::SlowHighlight);
+        }
     }
 
     fn show_identical(&self) {
@@ -1898,8 +1938,15 @@ impl FileDiff {
         if let Some(pane) = duplicate {
             let primary = gettext("File {} is being compared to itself")
                 .replace("{}", &self.infos[pane].label());
-            for area in &self.msg_areas {
-                area.show_dismissable("dialog-warning-symbolic", &primary, "");
+            for pane in 0..self.num_panes {
+                self.show_message(
+                    pane,
+                    Some("dialog-warning-symbolic"),
+                    &primary,
+                    None,
+                    &[(&gettext("Hi_de"), gtk::ResponseType::Close)],
+                    |_| {},
+                );
             }
             return;
         }
@@ -1954,20 +2001,27 @@ impl FileDiff {
                     .replace("%s", &lines.join("\n")),
             );
         }
-        self.show_all(
-            MessageId::Same,
-            &primary,
-            secondary.as_deref(),
-            action.as_deref(),
-            |diff| {
-                for (index, filter) in diff.text_filters.borrow_mut().iter_mut().enumerate() {
-                    filter.active = false;
-                    diff.base
-                        .set_toggle(&format!("text-custom-filter-{index}"), false);
-                }
-                diff.refresh();
-            },
-        );
+        for (pane, area) in self.msg_areas.iter().enumerate() {
+            let hide = gettext(if pane == 0 { "Hi_de" } else { "Hide" });
+            let mut buttons = vec![(&*hide, gtk::ResponseType::Close)];
+            buttons.extend(action.as_deref().map(|a| (a, gtk::ResponseType::Ok)));
+            self.show_message(
+                pane,
+                None,
+                &primary,
+                secondary.as_deref(),
+                &buttons,
+                |diff| {
+                    for (index, filter) in diff.text_filters.borrow_mut().iter_mut().enumerate() {
+                        filter.active = false;
+                        diff.base
+                            .set_toggle(&format!("text-custom-filter-{index}"), false);
+                    }
+                    diff.refresh();
+                },
+            );
+            area.set_id(MessageId::Same);
+        }
     }
 
     fn sync_hscroll(&self, value: f64) {
@@ -2241,17 +2295,18 @@ impl FileDiff {
     }
 
     fn show_long_line_prompt(&self, pane: usize, primary: &str, secondary: &str) {
-        let this = self.this.clone();
-        self.msg_areas[pane].show_action(
-            "dialog-warning-symbolic",
+        self.show_message(
+            pane,
+            Some("dialog-warning-symbolic"),
             primary,
-            secondary,
-            &gettext("_Load anyway"),
-            move || {
-                if let Some(diff) = this.upgrade() {
-                    diff.force_load.set(true);
-                    diff.reload();
-                }
+            Some(secondary),
+            &[
+                (&gettext("Hi_de"), gtk::ResponseType::Close),
+                (&gettext("_Load anyway"), gtk::ResponseType::Ok),
+            ],
+            |diff| {
+                diff.force_load.set(true);
+                diff.reload();
             },
         );
     }
@@ -2273,7 +2328,7 @@ impl FileDiff {
         });
     }
 
-    fn drop_files(self: &Rc<Self>, pane: usize, files: Vec<gio::File>) -> bool {
+    fn drop_files(self: &Rc<Self>, pane: usize, files: Vec<gio::File>) {
         if files.len() == self.num_panes {
             let diff = self.clone();
             glib::spawn_future_local(async move {
@@ -2281,13 +2336,9 @@ impl FileDiff {
                     diff.set_files(files.into_iter().map(Some).collect(), Vec::new());
                 }
             });
-            return true;
+        } else if let [file] = files.as_slice() {
+            self.replace_file(pane, file.clone(), None);
         }
-        let [file] = files.as_slice() else {
-            return false;
-        };
-        self.replace_file(pane, file.clone(), None);
-        true
     }
 
     /// 他のプログラムによる変更を監視する
@@ -2341,6 +2392,7 @@ impl FileDiff {
     }
 
     /// 未保存の変更を破棄してよい場合に true を返す
+    #[allow(deprecated)]
     async fn confirm_discard(&self, panes: std::ops::Range<usize>) -> bool {
         let unsaved: Vec<String> = panes
             .filter(|&pane| self.is_unsaved(pane))
@@ -2349,15 +2401,21 @@ impl FileDiff {
         if unsaved.is_empty() {
             return true;
         }
-        let body = gettext("Changes made to the following documents will be permanently lost:");
-        dialogs::confirm(
-            &self.root,
-            &gettext("Discard unsaved changes to documents?"),
-            &format!("{body}\n\n{}", unsaved.join("\n")),
-            &gettext("_Discard"),
-            true,
-        )
-        .await
+        let path = format!("{RESOURCE_BASE}/ui/revert-dialog.ui");
+        let builder = gtk::Builder::from_resource(&path);
+        let dialog: gtk::MessageDialog = builder.object("revert_dialog").unwrap();
+        let window = self.root.root().and_downcast::<gtk::Window>();
+        dialog.set_transient_for(window.as_ref());
+        let files = gtk::Label::builder()
+            .label(unsaved.join("\n"))
+            .xalign(0.0)
+            .build();
+        if let Ok(area) = dialog.message_area().downcast::<gtk::Box>() {
+            area.append(&files);
+        }
+        let response = dialog.run_future().await;
+        dialog.destroy();
+        response == gtk::ResponseType::Ok
     }
 
     pub fn set_merge_output(&self, file: &gio::File) {

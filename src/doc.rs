@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::rc::Rc;
 
+use futures_util::future::{AbortHandle, abortable};
 use gtk::{gdk, gio, glib, prelude::*};
 
 use crate::recent::RecentType;
@@ -70,6 +71,7 @@ pub struct Base {
     handler: RefCell<Option<EventHandler>>,
     tasks: RefCell<VecDeque<Task>>,
     runner: RefCell<Option<glib::JoinHandle<()>>>,
+    current: RefCell<Option<AbortHandle>>,
     jobs: RefCell<Vec<gio::Cancellable>>,
     pub progress: RefCell<String>,
     handlers: RefCell<Vec<(glib::Object, glib::SignalHandlerId)>>,
@@ -85,6 +87,7 @@ impl Default for Base {
             handler: RefCell::default(),
             tasks: RefCell::default(),
             runner: RefCell::default(),
+            current: RefCell::default(),
             jobs: RefCell::default(),
             progress: RefCell::default(),
             handlers: RefCell::default(),
@@ -195,7 +198,20 @@ impl Base {
         self.emit(Event::Busy);
     }
 
+    /// 実行中の処理だけを中止し、待機中の処理へ進む
+    pub fn stop_current(&self) {
+        if let Some(task) = self.current.take() {
+            task.abort();
+            return;
+        }
+        for job in self.jobs.take() {
+            job.cancel();
+        }
+        self.emit(Event::Busy);
+    }
+
     pub fn stop(&self) {
+        self.current.take();
         self.tasks.borrow_mut().clear();
         if let Some(runner) = self.runner.take() {
             runner.abort();
@@ -234,10 +250,15 @@ pub fn add_task<D: Doc + 'static>(doc: &Rc<D>, task: impl Future<Output = ()> + 
                     .upgrade()
                     .and_then(|doc| doc.base().tasks.borrow_mut().pop_front());
                 let Some(task) = task else { break };
-                task.await;
+                let (task, handle) = abortable(task);
+                if let Some(doc) = weak.upgrade() {
+                    doc.base().current.replace(Some(handle));
+                }
+                let _ = task.await;
             }
             if let Some(doc) = weak.upgrade() {
                 doc.base().runner.take();
+                doc.base().current.take();
                 doc.base().progress.take();
                 doc.base().emit(Event::Busy);
             }
@@ -288,7 +309,7 @@ pub trait Doc: Any {
 
     /// 利用者による処理の停止
     fn stop(&self) {
-        self.base().stop();
+        self.base().stop_current();
     }
 
     fn request_close(&self) {

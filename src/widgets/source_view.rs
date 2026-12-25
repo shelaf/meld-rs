@@ -70,7 +70,7 @@ mod imp {
                 let (x, y) = view.buffer_to_window_coords(
                     gtk::TextWindowType::Widget,
                     location.x(),
-                    location.y() + location.height(),
+                    location.y(),
                 );
                 view.popup_menu(x, y);
             });

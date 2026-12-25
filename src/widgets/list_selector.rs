@@ -18,7 +18,7 @@ pub fn list_selector(
         .placeholder_text(placeholder)
         .build();
     let list = gtk::ListBox::new();
-    list.set_activate_on_single_click(true);
+    list.set_activate_on_single_click(false);
     for item in items {
         list.append(&gtk::Label::builder().label(item).xalign(0.0).build());
     }
@@ -43,7 +43,8 @@ pub fn list_selector(
         .position(gtk::PositionType::Top)
         .build();
 
-    entry.connect_search_changed(glib::clone!(
+    // search-changed は遅延するため、入力直後の Enter で絞り込み前の項目が確定してしまう
+    entry.connect_changed(glib::clone!(
         #[weak]
         list,
         move |_| {
@@ -66,13 +67,13 @@ pub fn list_selector(
     popover.connect_map(glib::clone!(
         #[weak]
         list,
-        #[weak]
-        entry,
         move |_| {
-            entry.set_text("");
             let row = current().and_then(|index| list.row_at_index(index as i32));
-            list.select_row(row.as_ref());
-            let Some(row) = row else { return };
+            // 前回の検索文字列が残っているため、該当する項目が表示されていない場合がある
+            let Some(row) = row.filter(|row| row.is_child_visible()) else {
+                return;
+            };
+            list.select_row(Some(&row));
             // 行の位置は配置後に確定する
             glib::idle_add_local_once(glib::clone!(
                 #[weak]

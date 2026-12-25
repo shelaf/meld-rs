@@ -36,6 +36,10 @@ mod imp {
         const NAME: &'static str = "PathLabel";
         type Type = super::PathLabel;
         type ParentType = adw::Bin;
+
+        fn class_init(class: &mut Self::Class) {
+            class.set_css_name("path-label");
+        }
     }
 
     #[glib::derived_properties]
