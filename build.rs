@@ -30,16 +30,7 @@ fn main() {
     }
 
     // msgfmt 用の ITS 定義は環境に依存するため、metainfo は未翻訳のまま埋め込む
-    let metainfo = "data/org.gnome.Meld.metainfo.xml";
-    let template = fs::read_to_string(format!("data/resources/{metainfo}.in.in")).unwrap();
-    fs::create_dir_all(out.join("data")).unwrap();
-    fs::write(
-        out.join(metainfo),
-        template.replace("@appid@", "org.gnome.Meld"),
-    )
-    .unwrap();
     run(Command::new("glib-compile-resources")
-        .arg(format!("--sourcedir={}", out.display()))
         .arg("--sourcedir=data/resources")
         .arg("--sourcedir=data/icons/hicolor")
         .arg(format!("--target={}", out.join("meld.gresource").display()))

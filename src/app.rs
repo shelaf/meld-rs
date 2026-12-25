@@ -209,14 +209,12 @@ impl App {
     }
 
     fn show_about(self: &Rc<Self>) {
-        // 名称、更新履歴、Web サイト、ライセンスは metainfo から設定される
+        // 名称、Web サイト、不具合の報告先、ライセンスは metainfo から設定される
         let metainfo = format!("{RESOURCE_BASE}/org.gnome.Meld.metainfo.xml");
         let dialog = adw::AboutDialog::from_appdata(&metainfo, None);
         dialog.set_application_icon(ICON_NAME);
         dialog.set_version(env!("CARGO_PKG_VERSION"));
         dialog.set_comments("Rust port of Meld");
-        // 移植で生じた不具合が、元の Meld へ報告されることを防ぐ
-        dialog.set_issue_url("https://github.com/shelaf/meld-rs/issues");
         dialog.set_copyright(
             "Copyright © 2002-2009 Stephen Kennedy\nCopyright © 2009-2026 Kai Willadsen",
         );

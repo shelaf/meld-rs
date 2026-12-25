@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- Copyright 2013-2014 Kai Willadsen <kai.willadsen@gmail.com> -->
 <component type="desktop-application">
-  <id>@appid@.desktop</id>
+  <id>org.gnome.Meld.Rust.desktop</id>
   <provides>
     <id>org.gnome.meld.desktop</id>
   </provides>
@@ -42,15 +42,14 @@
   </screenshots>
   <url type="homepage">https://meld.app/</url>
   <url type="help">https://meld.app/help/</url>
-  <url type="bugtracker">https://gitlab.gnome.org/GNOME/meld/issues</url>
+  <url type="bugtracker">https://github.com/shelaf/meld-rs/issues</url>
   <url type="donation">https://www.gnome.org/donate/</url>
   <url type="translate">https://l10n.gnome.org/module/meld/</url>
-  <url type="vcs-browser">https://gitlab.gnome.org/GNOME/meld</url>
-  <update_contact>kai.willadsen@gmail.com</update_contact>
+  <url type="vcs-browser">https://github.com/shelaf/meld-rs</url>
   <project_group>GNOME</project_group>
   <developer_name>Kai Willadsen</developer_name>
   <translation type="gettext">meld</translation>
-  <launchable type="desktop-id">@appid@.desktop</launchable>
+  <launchable type="desktop-id">org.gnome.Meld.Rust.desktop</launchable>
   <content_rating type="oars-1.1" />
   <releases>
     <release date="2026-06-20" version="3.24.0">

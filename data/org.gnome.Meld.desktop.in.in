@@ -8,7 +8,8 @@ Exec=meld %F
 Terminal=false
 Type=Application
 # TRANSLATORS: Do NOT translate or transliterate this text (this is an icon file name)!
-Icon=@icon@
+Icon=org.gnome.Meld
 MimeType=application/x-meld-comparison;
 StartupNotify=true
+StartupWMClass=org.gnome.Meld.Rust
 Categories=GTK;Development;
