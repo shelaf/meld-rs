@@ -37,6 +37,7 @@ const STATUS_FILTERS: [(&str, &str); 5] = [
 ];
 
 /// 実行したコマンドとその出力を表示する
+#[derive(Clone)]
 struct Console {
     view: gtk::TextView,
     end: gtk::TextMark,
@@ -63,14 +64,36 @@ impl Console {
 }
 
 /// 処理を中止した場合に、実行中のコマンドを終了させる
-struct Running(gio::Subprocess);
+struct Running {
+    process: gio::Subprocess,
+    name: String,
+    console: Console,
+}
 
 impl Drop for Running {
     fn drop(&mut self) {
-        if !self.0.has_exited() && self.0.identifier().is_some() {
-            const SIGTERM: i32 = 15;
-            self.0.send_signal(SIGTERM);
+        if self.process.identifier().is_none() {
+            return;
         }
+        let (process, console) = (self.process.clone(), self.console.clone());
+        console.write(&format!("killing '{}'\n", self.name), Some("error"));
+        const SIGTERM: i32 = 15;
+        process.send_signal(SIGTERM);
+        glib::spawn_future_local(async move {
+            if process.wait_future().await.is_ok() {
+                let text = format!("killed (status was '{}')\n", exit_status(&process));
+                console.write(&text, Some("error"));
+            }
+        });
+    }
+}
+
+/// シグナルで終了した場合は負の値とする
+fn exit_status(process: &gio::Subprocess) -> i32 {
+    if process.has_exited() {
+        process.exit_status()
+    } else {
+        -process.term_sig()
     }
 }
 
@@ -133,7 +156,6 @@ impl Doc for VcView {
     }
 
     fn on_selected(&self) {
-        self.view.grab_focus();
         self.update_sensitivity();
     }
 }
@@ -606,9 +628,8 @@ impl VcView {
             let mut entries = match vc.entries(&folder) {
                 Ok(entries) => entries,
                 Err(e) => {
-                    self.tree
-                        .append_error(&parent, 0, &format!("{}: {e}", folder.display()));
-                    continue;
+                    glib::g_warning!("meld", "{}: {e}", folder.display());
+                    Vec::new()
                 }
             };
             entries.retain(|entry| filters.iter().any(|filter| entry.matches(filter)));
@@ -820,9 +841,11 @@ impl VcView {
             return;
         };
         let tasks = vc.tasks(action, &self.selected_files());
-        let Some(dir) = tasks.first().map(|task| task.dir.clone()) else {
+        let mut dirs: Vec<PathBuf> = tasks.iter().map(|task| task.dir.clone()).collect();
+        dirs.dedup();
+        if tasks.is_empty() {
             return;
-        };
+        }
         let view = self;
         let run = glib::clone!(
             #[weak]
@@ -837,7 +860,7 @@ impl VcView {
                     move || {
                         // 読み込み直すと待機中のコマンドが破棄される。その完了後に改めて読み込む
                         if !view.base.is_busy() {
-                            view.refresh_folder(&dir);
+                            dirs.iter().for_each(|dir| view.refresh_folder(dir));
                         }
                     }
                 ));
@@ -857,6 +880,7 @@ impl VcView {
             self.refresh();
             return;
         };
+        self.view.grab_focus();
         self.tree.clear_children(&iter);
         self.add_scan(&vc, &iter, Some(path.into()));
     }
@@ -878,8 +902,9 @@ impl VcView {
             Ok(true) => {}
             Ok(false) => self.console_box.set_visible(true),
             Err(e) => {
-                self.console
-                    .write(&format!("{}\n", e.message()), Some("error"));
+                let message = format!("While running '{text}'\nError: {}", e.message());
+                dialogs::error(&self.root, "Error running command", &message);
+                self.console.write("\n", None);
                 self.console_box.set_visible(true);
             }
         }
@@ -891,32 +916,30 @@ impl VcView {
         );
         launcher.set_cwd(&task.dir);
         let args: Vec<&OsStr> = task.args.iter().map(|arg| arg.as_os_str()).collect();
-        let process = Running(launcher.spawn(&args)?);
-        let process = &process.0;
+        let running = Running {
+            process: launcher.spawn(&args)?,
+            name: args[0].to_string_lossy().into(),
+            console: self.console.clone(),
+        };
+        let process = &running.process;
         let (output, errors) = (
             process.stdout_pipe().unwrap(),
             process.stderr_pipe().unwrap(),
         );
-        let (output, errors) = futures_util::join!(
-            self.print(&output, None),
-            self.print(&errors, Some("error"))
-        );
-        output.and(errors)?;
+        let (output, errors) = futures_util::join!(read_all(&output), self.print_errors(&errors));
+        errors?;
         process.wait_future().await?;
-        if process.is_successful() {
-            return Ok(true);
+        if !process.is_successful() {
+            let text = format!("Exit code: {}\n", exit_status(process));
+            self.console.write(&text, Some("error"));
         }
-        let status = if process.has_exited() {
-            process.exit_status()
-        } else {
-            -process.term_sig()
-        };
+        let output = output?;
         self.console
-            .write(&format!("Exit code: {status}\n"), Some("error"));
-        Ok(false)
+            .write(&format!("{}\n", String::from_utf8_lossy(&output)), None);
+        Ok(process.is_successful())
     }
 
-    async fn print(&self, stream: &gio::InputStream, tag: Option<&str>) -> Result<(), glib::Error> {
+    async fn print_errors(&self, stream: &gio::InputStream) -> Result<(), glib::Error> {
         let mut pending = Vec::new();
         loop {
             let bytes = stream
@@ -930,7 +953,8 @@ impl VcView {
             };
             let text: Vec<u8> = pending.drain(..end).collect();
             if !text.is_empty() {
-                self.console.write(&String::from_utf8_lossy(&text), tag);
+                let text = String::from_utf8_lossy(&text);
+                self.console.write(&text, Some("error"));
             }
             if bytes.is_empty() {
                 return Ok(());
@@ -1004,6 +1028,19 @@ impl VcView {
             }
         }
         self.refresh_folder(&parent);
+    }
+}
+
+async fn read_all(stream: &gio::InputStream) -> Result<Vec<u8>, glib::Error> {
+    let mut contents = Vec::new();
+    loop {
+        let bytes = stream
+            .read_bytes_future(4096, glib::Priority::DEFAULT)
+            .await?;
+        if bytes.is_empty() {
+            return Ok(contents);
+        }
+        contents.extend_from_slice(&bytes);
     }
 }
 

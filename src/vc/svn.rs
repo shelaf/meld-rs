@@ -163,14 +163,30 @@ impl Backend for Subversion {
     }
 
     fn tasks(&self, vc: &Vc, action: Action, files: &[PathBuf]) -> Vec<Task> {
+        if let Action::Add = action {
+            // 1.7 より前の Subversion では、フォルダは直接の親から追加する必要がある
+            let (dirs, files): (Vec<_>, Vec<_>) = files.iter().partition(|path| path.is_dir());
+            let files: Vec<PathBuf> = files.into_iter().filter(|p| p.is_file()).cloned().collect();
+            let mut tasks: Vec<Task> = dirs
+                .into_iter()
+                .map(|dir| {
+                    let parent = dir.parent().unwrap_or(dir);
+                    Task::new(&["svn", "add"], std::slice::from_ref(dir), parent)
+                })
+                .collect();
+            if !files.is_empty() {
+                tasks.push(Task::new(&["svn", "add"], &files, &vc.location));
+            }
+            return tasks;
+        }
         let (args, files): (&[&str], _) = match action {
             Action::Commit(message) => (&["svn", "commit", "-m", message], files),
             Action::Update => (&["svn", "update"], &[][..]),
-            Action::Add => (&["svn", "add"], files),
+
             Action::Remove => (&["svn", "rm", "--force"], files),
             Action::Revert => (&["svn", "revert"], files),
             Action::Resolve => (&["svn", "resolve", "--accept=working"], files),
-            Action::Push | Action::Unstage => return Vec::new(),
+            Action::Add | Action::Push | Action::Unstage => return Vec::new(),
         };
         vec![Task::new(args, files, &vc.root)]
     }

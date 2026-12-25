@@ -46,22 +46,32 @@ mod imp {
     impl WidgetImpl for FileButton {}
 
     impl ButtonImpl for FileButton {
+        // FileDialog には、フォルダを選択した状態で表示する方法がない
+        #[allow(deprecated)]
         fn clicked(&self) {
             let button = self.obj().clone();
             glib::spawn_future_local(async move {
-                let dialog = gtk::FileDialog::builder()
-                    .title(button.dialog_label())
-                    .build();
-                let window = button.root().and_downcast::<gtk::Window>();
-                // キャンセルもエラーとして返されるため、選択された場合のみ処理する
-                let selected = if button.folder() {
-                    dialog.set_initial_folder(button.file().as_ref());
-                    dialog.select_folder_future(window.as_ref()).await
-                } else {
-                    dialog.set_initial_file(button.file().as_ref());
-                    dialog.open_future(window.as_ref()).await
-                };
-                let Ok(file) = selected else { return };
+                let dialog = gtk::FileChooserNative::new(
+                    Some(&button.dialog_label()),
+                    button.root().and_downcast::<gtk::Window>().as_ref(),
+                    if button.folder() {
+                        gtk::FileChooserAction::SelectFolder
+                    } else {
+                        gtk::FileChooserAction::Open
+                    },
+                    None,
+                    None,
+                );
+                if let Some(file) = button.file().filter(|file| file.path().is_some())
+                    && let Err(e) = dialog.set_file(&file)
+                {
+                    glib::g_warning!("meld", "{e}");
+                }
+                if dialog.run_future().await != gtk::ResponseType::Accept {
+                    return;
+                }
+                let Some(file) = dialog.file() else { return };
+                button.set_file(Some(&file));
                 if let Some(handler) = &*button.imp().handler.borrow() {
                     handler(file);
                 }
