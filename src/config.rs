@@ -5,9 +5,8 @@ use std::path::PathBuf;
 use gtk::{gio, glib};
 
 /// 元の Meld と同じ ID では、起動中の Meld へ D-Bus 経由で処理が渡るため別の ID とする
-pub const APPLICATION_ID: &str = "org.gnome.Meld.Rust";
-pub const ICON_NAME: &str = "org.gnome.Meld";
-pub const RESOURCE_BASE: &str = "/org/gnome/meld";
+pub const APPLICATION_ID: &str = "io.github.shelaf.MeldRs";
+pub const RESOURCE_BASE: &str = "/io/github/shelaf/MeldRs";
 /// 履歴を保存するフォルダの名前
 pub const USER_FOLDER: &str = "meld-rs";
 const GETTEXT_DOMAIN: &str = "meld";

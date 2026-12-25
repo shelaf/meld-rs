@@ -32,7 +32,7 @@ cd packaging/arch
 makepkg -si
 ```
 
-実行ファイルの名前は元の Meld と同じ `meld` です。アプリケーション ID は `org.gnome.Meld.Rust` なので、起動中の元の Meld とは別に動作します。設定(GSettings)、最近の比較、コミットメッセージの履歴は元の Meld と共有せず、引き継ぎもしません。
+実行ファイルの名前は元の Meld と同じ `meld` です。アプリケーション ID は `io.github.shelaf.MeldRs` なので、起動中の元の Meld とは別に動作します。設定(GSettings)、最近の比較、コミットメッセージの履歴は元の Meld と共有せず、引き継ぎもしません。
 
 ## テスト
 
@@ -55,7 +55,7 @@ cargo test
 - 設定画面のタブは、文字が省略されない幅で表示します。
 - 読み込みに失敗したファイルは読み取り専用として扱います。途中までの内容や、変換に失敗した内容による上書きを防ぐためです。
 - 「Meld について」のバージョンと不具合の報告先は、この移植版のものです。
-- 設定の定義は専用の場所に配置します。`gsettings` で設定を参照する場合は、`gsettings --schemadir ~/.local/share/meld list-recursively org.gnome.meld.rust` のように場所を指定します。
+- 設定の定義は専用の場所に配置します。`gsettings` で設定を参照する場合は、`gsettings --schemadir ~/.local/share/meld list-recursively io.github.shelaf.meldrs` のように場所を指定します。
 - ヘルプは常に Web サイトの文書を開きます。
 - Windows と macOS には対応していません。
 

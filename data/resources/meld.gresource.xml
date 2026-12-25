@@ -1,15 +1,14 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <gresources>
-  <gresource prefix="/org/gnome/meld/icons">
-    <file>scalable/apps/org.gnome.Meld.svg</file>
-    <file>scalable/apps/org.gnome.Meld.Devel.svg</file>
+  <gresource prefix="/io/github/shelaf/MeldRs/icons">
+    <file>scalable/apps/io.github.shelaf.MeldRs.svg</file>
     <file preprocess="xml-stripblanks" alias="scalable/actions/git.svg">icons/git.svg</file>
     <file preprocess="xml-stripblanks" alias="scalable/actions/vc-pull-symbolic.svg">icons/vc-pull-symbolic.svg</file>
     <file preprocess="xml-stripblanks" alias="scalable/actions/vc-push-symbolic.svg">icons/vc-push-symbolic.svg</file>
     <file preprocess="xml-stripblanks" alias="scalable/actions/symbolic-link-symbolic">icons/symbolic-link-symbolic.svg</file>
   </gresource>
-  <gresource prefix="/org/gnome/meld">
-    <file preprocess="xml-stripblanks" alias="org.gnome.Meld.metainfo.xml">data/org.gnome.Meld.metainfo.xml.in</file>
+  <gresource prefix="/io/github/shelaf/MeldRs">
+    <file preprocess="xml-stripblanks" alias="io.github.shelaf.MeldRs.metainfo.xml">data/io.github.shelaf.MeldRs.metainfo.xml.in</file>
     <file>shortcuts-dialog.ui</file>
     <file>icons/16x16/actions/meld-change-apply-left.png</file>
     <file>icons/16x16/actions/meld-change-apply-right.png</file>

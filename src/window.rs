@@ -13,7 +13,7 @@ use gettextrs::gettext;
 use gtk::{gdk, gio, glib};
 
 use crate::archive;
-use crate::config::{ICON_NAME, RESOURCE_BASE};
+use crate::config::{APPLICATION_ID, RESOURCE_BASE};
 use crate::dialogs;
 use crate::dirdiff::DirDiff;
 use crate::doc::{DiffOptions, Doc, Event, State};
@@ -53,7 +53,7 @@ impl Window {
             closing: Cell::default(),
         });
         window.window.set_application(Some(app));
-        window.window.set_icon_name(Some(ICON_NAME));
+        window.window.set_icon_name(Some(APPLICATION_ID));
         window.setup_actions();
         window.setup_state();
         window.setup_signals();
@@ -106,7 +106,7 @@ impl Window {
     }
 
     fn setup_state(&self) {
-        let settings = load_schema("org.gnome.meld.rust.WindowState");
+        let settings = load_schema("io.github.shelaf.meldrs.WindowState");
         for (key, property) in [
             ("width", "default-width"),
             ("height", "default-height"),

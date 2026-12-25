@@ -1,10 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- Copyright 2013-2014 Kai Willadsen <kai.willadsen@gmail.com> -->
 <component type="desktop-application">
-  <id>org.gnome.Meld.Rust.desktop</id>
-  <provides>
-    <id>org.gnome.meld.desktop</id>
-  </provides>
+  <id>io.github.shelaf.MeldRs.desktop</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-2.0-or-later</project_license>
   <name>Meld</name>
@@ -46,10 +43,9 @@
   <url type="donation">https://www.gnome.org/donate/</url>
   <url type="translate">https://l10n.gnome.org/module/meld/</url>
   <url type="vcs-browser">https://github.com/shelaf/meld-rs</url>
-  <project_group>GNOME</project_group>
   <developer_name>Kai Willadsen</developer_name>
   <translation type="gettext">meld</translation>
-  <launchable type="desktop-id">org.gnome.Meld.Rust.desktop</launchable>
+  <launchable type="desktop-id">io.github.shelaf.MeldRs.desktop</launchable>
   <content_rating type="oars-1.1" />
   <releases>
     <release date="2026-06-20" version="3.24.0">

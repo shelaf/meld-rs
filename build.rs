@@ -16,6 +16,10 @@ fn main() {
     println!("cargo::rerun-if-changed=po");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR は cargo が設定する"));
     let share = out.join("share");
+    // 名前を変更したファイルが以前のビルドから残り、一緒に配布されることを防ぐ
+    if share.exists() {
+        fs::remove_dir_all(&share).unwrap();
+    }
     println!("cargo::rustc-env=MELD_BUILD_SHARE={}", share.display());
 
     let styles = share.join("meld/styles");
@@ -43,17 +47,21 @@ fn main() {
             .is_ok_and(|status| status.success())
     };
     // Wayland ではアプリケーション ID、X11 では WM_CLASS により、ウィンドウと対応付けられる
-    let desktop = "applications/org.gnome.Meld.Rust.desktop";
+    let desktop = "applications/io.github.shelaf.MeldRs.desktop";
     assert!(translate(
         "--desktop",
-        "data/org.gnome.Meld.desktop.in",
+        "data/io.github.shelaf.MeldRs.desktop.in",
         desktop
     ));
-    let mime = "mime/packages/org.gnome.Meld.Rust.xml";
-    assert!(translate("--xml", "data/mime/org.gnome.Meld.xml.in", mime));
+    let mime = "mime/packages/io.github.shelaf.MeldRs.xml";
+    assert!(translate(
+        "--xml",
+        "data/mime/io.github.shelaf.MeldRs.xml.in",
+        mime
+    ));
     // 翻訳の適用に必要な metainfo の定義は、gettext の版により含まれない
-    let template = "data/resources/data/org.gnome.Meld.metainfo.xml.in";
-    let metainfo = "metainfo/org.gnome.Meld.Rust.metainfo.xml";
+    let template = "data/resources/data/io.github.shelaf.MeldRs.metainfo.xml.in";
+    let metainfo = "metainfo/io.github.shelaf.MeldRs.metainfo.xml";
     if !translate("--xml", template, metainfo) {
         fs::copy(template, share.join(metainfo)).unwrap();
     }

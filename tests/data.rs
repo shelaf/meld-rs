@@ -21,12 +21,12 @@ fn validate(command: &str, args: &[&str], file: &str) {
 
 #[test]
 fn desktop_file() {
-    let file = "applications/org.gnome.Meld.Rust.desktop";
+    let file = "applications/io.github.shelaf.MeldRs.desktop";
     validate("desktop-file-validate", &[], file);
 }
 
 #[test]
 fn metainfo() {
-    let file = "metainfo/org.gnome.Meld.Rust.metainfo.xml";
+    let file = "metainfo/io.github.shelaf.MeldRs.metainfo.xml";
     validate("appstreamcli", &["validate", "--no-net", "--explain"], file);
 }

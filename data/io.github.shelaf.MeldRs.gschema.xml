@@ -1,31 +1,31 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <schemalist gettext-domain="meld">
 
-  <enum id="org.gnome.meld.rust.mergefileorder">
+  <enum id="io.github.shelaf.meldrs.mergefileorder">
     <value nick="local-merge-remote" value="0"/>
     <value nick="remote-merge-local" value="1"/>
   </enum>
 
-  <enum id="org.gnome.meld.rust.overviewmapstyle">
+  <enum id="io.github.shelaf.meldrs.overviewmapstyle">
     <value nick="chunkmap" value="0"/>
     <value nick="compact-sourcemap" value="1"/>
     <value nick="full-sourcemap" value="2"/>
   </enum>
 
-  <enum id="org.gnome.meld.rust.wrapmode">
+  <enum id="io.github.shelaf.meldrs.wrapmode">
     <value nick="none" value="0"/>
     <value nick="char" value="1"/>
     <value nick="word" value="2"/>
     <value nick="word-char" value="3"/>
   </enum>
 
-  <enum id="org.gnome.meld.rust.stylevariant">
+  <enum id="io.github.shelaf.meldrs.stylevariant">
     <value nick="default" value="0"/>
     <value nick="force-light" value="1"/>
     <value nick="force-dark" value="4"/>
   </enum>
 
-  <flags id="org.gnome.meld.rust.spacesflags">
+  <flags id="io.github.shelaf.meldrs.spacesflags">
     <value nick="space" value="1"/>
     <value nick="tab" value="2"/>
     <value nick="newline" value="4"/>
@@ -35,7 +35,7 @@
     <value nick="trailing" value="64"/>
   </flags>
 
-  <schema id="org.gnome.meld.rust.WindowState" path="/org/gnome/meld/rust/window-state/">
+  <schema id="io.github.shelaf.meldrs.WindowState" path="/io/github/shelaf/meldrs/window-state/">
       <!-- Saved window state -->
 
       <key name="width" type="i">
@@ -52,9 +52,9 @@
       </key>
   </schema>
 
-  <schema id="org.gnome.meld.rust" path="/org/gnome/meld/rust/">
+  <schema id="io.github.shelaf.meldrs" path="/io/github/shelaf/meldrs/">
 
-      <key name="style-variant" enum="org.gnome.meld.rust.stylevariant">
+      <key name="style-variant" enum="io.github.shelaf.meldrs.stylevariant">
           <aliases>
             <alias value="ADW_COLOR_SCHEME_DEFAULT" target="default"/>
             <alias value="ADW_COLOR_SCHEME_FORCE_LIGHT" target="force-light"/>
@@ -104,7 +104,7 @@
           <summary>Draw whitespace</summary>
           <description>If true, whitespace characters will be drawn in comparisons even if they are not in a changed area.</description>
       </key>
-      <key name="wrap-mode" enum='org.gnome.meld.rust.wrapmode'>
+      <key name="wrap-mode" enum='io.github.shelaf.meldrs.wrapmode'>
           <aliases>
             <alias value='GTK_WRAP_NONE' target='none'/>
             <alias value='GTK_WRAP_CHAR' target='char'/>
@@ -140,7 +140,7 @@
           <description>If true, file comparisons will have paired source maps for compared files.</description>
       </key>
 
-      <key name="overview-map-style" enum="org.gnome.meld.rust.overviewmapstyle">
+      <key name="overview-map-style" enum="io.github.shelaf.meldrs.overviewmapstyle">
           <default>"chunkmap"</default>
           <summary>Style of overview map</summary>
           <description>Style options for how the overview map is displayed.</description>
@@ -214,7 +214,7 @@
           <summary>Present version comparisons as left-local/right-remote</summary>
           <description>If true, version control comparisons will use a left-is-local, right-is-remote scheme to determine what order to present files in panes. Otherwise, a left-is-theirs, right-is-mine scheme is used.</description>
       </key>
-      <key name="vc-merge-file-order" enum="org.gnome.meld.rust.mergefileorder">
+      <key name="vc-merge-file-order" enum="io.github.shelaf.meldrs.mergefileorder">
           <default>"remote-merge-local"</default>
           <summary>Order for files in three-way version control merge comparisons</summary>
           <description>Choices for file order are remote/merged/local and local/merged/remote. This preference only affects three-way comparisons launched from the version control view, so is used solely for merges/conflict resolution within Meld.</description>

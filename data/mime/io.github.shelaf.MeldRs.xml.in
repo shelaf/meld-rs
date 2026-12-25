@@ -3,6 +3,6 @@
    <mime-type type="application/x-meld-comparison">
      <comment>Meld comparison description</comment>
      <glob pattern="*.meldcmp"/>
-     <icon name="org.gnome.Meld"/>
+     <icon name="io.github.shelaf.MeldRs"/>
    </mime-type>
 </mime-info>

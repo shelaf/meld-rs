@@ -12,7 +12,7 @@ use crate::config;
 use crate::filters::{FilterEntry, FilterType};
 use crate::style;
 
-const SCHEMA_ID: &str = "org.gnome.meld.rust";
+const SCHEMA_ID: &str = "io.github.shelaf.meldrs";
 
 mod imp {
     use std::sync::LazyLock;

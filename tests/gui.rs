@@ -1102,7 +1102,7 @@ fn gui() {
     let flags = gio::ApplicationFlags::NON_UNIQUE;
     // style.css も本体と同じように読み込む
     let app = adw::Application::builder()
-        .application_id("org.gnome.Meld.Test")
+        .application_id("io.github.shelaf.MeldRs.Test")
         .flags(flags)
         .resource_base_path(config::RESOURCE_BASE)
         .build();

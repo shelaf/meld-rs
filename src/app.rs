@@ -14,7 +14,7 @@ use gtk::{gdk, gio, glib};
 
 use crate::archive;
 use crate::cli::{self, Options, Request};
-use crate::config::{APPLICATION_ID, ICON_NAME, RESOURCE_BASE};
+use crate::config::{APPLICATION_ID, RESOURCE_BASE};
 use crate::doc::DiffOptions;
 use crate::files;
 use crate::preferences;
@@ -159,7 +159,7 @@ pub fn run() -> glib::ExitCode {
 
 impl App {
     fn startup(self: &Rc<Self>) {
-        gtk::Window::set_default_icon_name(ICON_NAME);
+        gtk::Window::set_default_icon_name(APPLICATION_ID);
         sourceview5::init();
         widgets::init();
         settings::init();
@@ -209,10 +209,9 @@ impl App {
     }
 
     fn show_about(self: &Rc<Self>) {
-        // 名称、Web サイト、不具合の報告先、ライセンスは metainfo から設定される
-        let metainfo = format!("{RESOURCE_BASE}/org.gnome.Meld.metainfo.xml");
+        // 名称、アイコン、Web サイト、不具合の報告先、ライセンスは metainfo から設定される
+        let metainfo = format!("{RESOURCE_BASE}/{APPLICATION_ID}.metainfo.xml");
         let dialog = adw::AboutDialog::from_appdata(&metainfo, None);
-        dialog.set_application_icon(ICON_NAME);
         dialog.set_version(env!("CARGO_PKG_VERSION"));
         dialog.set_comments("Rust port of Meld");
         dialog.set_copyright(
