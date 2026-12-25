@@ -24,6 +24,7 @@ fn main() {
         .arg("--targetdir")
         .arg(share.join("meld"))
         .arg("data"));
+    // GtkSourceView は言語を区別せず最後の説明文を使用するため、翻訳を追加しない
     for name in ["meld-base", "meld-dark"] {
         let file = format!("{name}.style-scheme.xml");
         fs::copy(format!("data/styles/{file}.in"), styles.join(&file)).unwrap();

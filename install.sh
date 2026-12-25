@@ -20,12 +20,13 @@ install -Dm644 data/meld.1 "$share/man/man1/meld.1"
 for icon in scalable/apps/org.gnome.Meld.svg symbolic/apps/org.gnome.Meld-symbolic.svg; do
     install -Dm644 "data/icons/hicolor/$icon" "$share/icons/hicolor/$icon"
 done
-install -Dm644 data/mime/org.gnome.Meld.xml.in "$share/mime/packages/$id.xml"
-mkdir -p "$share/applications" "$share/metainfo"
-msgfmt --desktop --template=data/org.gnome.Meld.desktop.in.in -d po -o "$share/applications/$id.desktop"
+mkdir -p "$share/applications" "$share/metainfo" "$share/mime/packages"
+msgfmt --desktop --template=data/org.gnome.Meld.desktop.in -d po -o "$share/applications/$id.desktop"
 
-metainfo=data/resources/data/org.gnome.Meld.metainfo.xml.in.in
+GETTEXTDATADIRS=gettext msgfmt --xml --template=data/mime/org.gnome.Meld.xml.in -d po \
+    -o "$share/mime/packages/$id.xml"
 # 翻訳の適用に必要な metainfo の定義は、gettext の版により含まれない
+metainfo=data/resources/data/org.gnome.Meld.metainfo.xml.in
 msgfmt --xml --template=$metainfo -d po -o "$share/metainfo/$id.metainfo.xml" ||
     install -Dm644 $metainfo "$share/metainfo/$id.metainfo.xml"
 
